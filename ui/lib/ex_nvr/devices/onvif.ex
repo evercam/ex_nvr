@@ -81,6 +81,28 @@ defmodule ExNVR.Devices.Onvif do
     do_get_recordings(onvif_device)
   end
 
+  @doc """
+  Guess the camera vendor from the discovery scopes (name and model), before authentication.
+  """
+  @spec probe_vendor(ExOnvif.Discovery.Probe.t()) :: :milesight | :hik | :axis | :unknown
+  def probe_vendor(%{scopes: scopes}) do
+    values =
+      scopes
+      |> Enum.flat_map(
+        &Regex.scan(~r"^onvif://www.onvif.org/(?:name|hardware)/(.+)"i, &1,
+          capture: :all_but_first
+        )
+      )
+      |> Enum.map(fn [value] -> value |> URI.decode() |> String.downcase() end)
+
+    cond do
+      Enum.any?(values, &(&1 =~ ~r/^ms-|milesight|evercam/)) -> :milesight
+      Enum.any?(values, &(&1 =~ ~r/^ds-|hikvision/)) -> :hik
+      Enum.any?(values, &(&1 =~ ~r/^axis/)) -> :axis
+      true -> :unknown
+    end
+  end
+
   @type step :: :date_time | :streams | :image_settings | :osd | :sd_card | :firmware
 
   @doc """

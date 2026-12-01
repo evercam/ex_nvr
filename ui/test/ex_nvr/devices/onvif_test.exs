@@ -361,4 +361,30 @@ defmodule ExNVR.Devices.OnvifTest do
     assert Timezones.country("Mars/Olympus") == nil
     assert Timezones.country(nil) == nil
   end
+
+  describe "probe_vendor/1" do
+    test "guesses the vendor from the name and model scopes" do
+      assert Onvif.probe_vendor(probe(["onvif://www.onvif.org/hardware/MS-C8166-FIPE"])) ==
+               :milesight
+
+      assert Onvif.probe_vendor(probe(["onvif://www.onvif.org/name/Evercam%20Camera"])) ==
+               :milesight
+
+      assert Onvif.probe_vendor(probe(["onvif://www.onvif.org/hardware/DS-2CD2143G2-I"])) == :hik
+      assert Onvif.probe_vendor(probe(["onvif://www.onvif.org/name/HIKVISION"])) == :hik
+      assert Onvif.probe_vendor(probe(["onvif://www.onvif.org/name/AXIS"])) == :axis
+
+      assert Onvif.probe_vendor(
+               probe([
+                 "onvif://www.onvif.org/hardware/HW1",
+                 "onvif://www.onvif.org/location/ms-office"
+               ])
+             ) ==
+               :unknown
+
+      assert Onvif.probe_vendor(probe([])) == :unknown
+    end
+
+    defp probe(scopes), do: %ExOnvif.Discovery.Probe{scopes: scopes}
+  end
 end

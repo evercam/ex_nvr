@@ -176,12 +176,8 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
             <.button
               :if={is_nil(device.device)}
               class="bg-white !text-gray-800 hover:bg-gray-50 dark:!text-white dark:bg-gray-700 dark:hover:bg-gray-600 border border-gray-200 dark:border-gray-600"
-              phx-click={
-                show_modal2(
-                  JS.set_attribute({"phx-value-id", device.probe.device_ip}, to: "#auth-form"),
-                  "camera-authentication"
-                )
-              }
+              phx-click="open-authentication"
+              phx-value-id={device.id}
             >
               <.icon name="hero-lock-closed" class="w-4 h-4" />Authenticate
             </.button>
@@ -436,7 +432,13 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
 
     <.modal2 id="camera-authentication">
       <:header>Sign in</:header>
-      <.simple_form id="auth-form" phx-submit="authenticate-device" for={@auth_form} class="space-y-4">
+      <.simple_form
+        id="auth-form"
+        phx-submit="authenticate-device"
+        phx-value-id={@auth_device_id}
+        for={@auth_form}
+        class="space-y-4"
+      >
         <.input
           field={@auth_form[:username]}
           name="username"
@@ -463,6 +465,49 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
             Cancel
           </.button>
           <.button class="w-full" type="submit" phx-disable-with="Authenticating...">Connect</.button>
+        </div>
+      </.simple_form>
+    </.modal2>
+
+    <.modal2 id="camera-activation">
+      <:header>Activate camera</:header>
+      <.simple_form
+        id="activation-form"
+        phx-submit="activate-device"
+        phx-value-id={@auth_device_id}
+        for={@activation_form}
+        class="space-y-4"
+      >
+        <p class="text-sm text-gray-500 dark:text-gray-400">
+          Set the admin password: 8 to 64 characters with at least a letter and a digit
+        </p>
+        <.input
+          field={@activation_form[:password]}
+          type="password"
+          name="password"
+          id="activation-password"
+          placeholder="••••••••"
+          label="Password"
+          required
+        />
+        <.input
+          field={@activation_form[:password_confirmation]}
+          type="password"
+          name="password_confirmation"
+          id="activation-password-confirmation"
+          placeholder="••••••••"
+          label="Confirm password"
+          required
+        />
+        <div class="flex items-center space-x-5">
+          <.button
+            type="button"
+            class="w-full bg-white !text-gray-800 dark:!text-white dark:bg-gray-800 border dark:border-gray-600"
+            phx-click={hide_modal2("camera-activation")}
+          >
+            Cancel
+          </.button>
+          <.button class="w-full" type="submit" phx-disable-with="Activating...">Activate</.button>
         </div>
       </.simple_form>
     </.modal2>
@@ -577,7 +622,8 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
     socket =
       socket
       |> assign_discover_settings(%DiscoverSettings{timeout: 2})
-      |> assign(devices: [], auth_form: to_form(%{"username" => nil, "password" => nil}))
+      |> assign(devices: [], auth_device_id: nil, activation_client: nil)
+      |> reset_auth_forms()
       |> assign(selected_device: nil, auto_config_result: nil, auto_config_steps: [])
       |> assign(firmware_progress: nil, auto_config_pending: [])
       |> assign_auto_config_settings(%AutoConfigSettings{timezone: browser_timezone(socket)})
@@ -615,30 +661,74 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
     idx = Enum.find_index(devices, &(&1.id == params["id"]))
 
     if idx != nil do
-      %CameraDetails{} = camera_details = Enum.at(devices, idx)
+      case connect_device(socket, idx, params["username"], params["password"]) do
+        {:ok, socket} ->
+          socket
+          |> reset_auth_forms()
+          |> push_event("js-exec", %{to: "#camera-authentication", attr: "data-cancel"})
+          |> then(&{:noreply, &1})
 
-      case ExOnvif.Device.init(camera_details.probe, params["username"], params["password"]) do
-        {:ok, onvif_device} ->
-          camera_details =
-            %CameraDetails{camera_details | device: onvif_device}
-            |> get_network_interface()
-            |> get_ntp()
-            |> get_stream_profiles()
-            |> set_streams_form()
-
-          socket =
-            socket
-            |> push_event("js-exec", %{to: "#camera-authentication", attr: "data-cancel"})
-            |> assign(devices: List.replace_at(devices, idx, camera_details))
-
-          {:noreply, socket}
-
-        {:error, _reason} ->
-          {:noreply, put_flash(socket, :error, "Invalid credentials")}
+        {:error, socket} ->
+          socket
+          |> assign(
+            auth_form:
+              to_form(%{"username" => params["username"]},
+                errors: [password: {"Invalid credentials", []}]
+              )
+          )
+          |> then(&{:noreply, &1})
       end
     else
       {:noreply, put_flash(socket, :error, "could not find device with id: #{params["id"]}")}
     end
+  end
+
+  def handle_event("activate-device", params, socket) do
+    devices = socket.assigns.devices
+    idx = Enum.find_index(devices, &(&1.id == params["id"]))
+
+    with {:idx, idx} when idx != nil <- {:idx, idx},
+         :ok <- validate_activation_password(params["password"], params["password_confirmation"]),
+         client when not is_nil(client) <- socket.assigns.activation_client,
+         :ok <- client.activate(devices |> Enum.at(idx) |> base_url(), params["password"], []),
+         {:ok, socket} <- connect_device(socket, idx, "admin", params["password"]) do
+      socket
+      |> reset_auth_forms()
+      |> push_event("js-exec", %{to: "#camera-activation", attr: "data-cancel"})
+      |> then(&{:noreply, &1})
+    else
+      {:idx, nil} ->
+        {:noreply, put_flash(socket, :error, "could not find device with id: #{params["id"]}")}
+
+      nil ->
+        {:noreply, activation_error(socket, :password, "Camera does not support activation")}
+
+      {:error, %Phoenix.LiveView.Socket{} = socket} ->
+        {:noreply,
+         activation_error(socket, :password, "Could not connect to the activated camera")}
+
+      {:error, {field, message}} ->
+        {:noreply, activation_error(socket, field, message)}
+
+      {:error, reason} ->
+        {:noreply, activation_error(socket, :password, "Activation failed: #{inspect(reason)}")}
+    end
+  end
+
+  # factory-new cameras may have no password until activated
+  def handle_event("open-authentication", %{"id" => id}, socket) do
+    client =
+      socket.assigns.devices
+      |> Enum.find(&(&1.id == id))
+      |> inactive_client()
+
+    modal = if client, do: "camera-activation", else: "camera-authentication"
+
+    socket
+    |> reset_auth_forms()
+    |> assign(auth_device_id: id, activation_client: client)
+    |> push_event("js-exec", %{to: "##{modal}", attr: "data-show"})
+    |> then(&{:noreply, &1})
   end
 
   def handle_event("show-details", params, socket) do
@@ -903,6 +993,73 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
   defp put_firmware_flash(socket, id, {:error, _reason}),
     do: put_flash(socket, :error, "Firmware upgrade of #{id} failed")
 
+  defp connect_device(socket, idx, username, password) do
+    devices = socket.assigns.devices
+    %CameraDetails{} = camera_details = Enum.at(devices, idx)
+
+    # some cameras answer device information with wrong credentials, init alone doesn't check them
+    with {:ok, onvif_device} <- ExOnvif.Device.init(camera_details.probe, username, password),
+         {:ok, _protocols} <- ExOnvif.Devices.get_network_protocols(onvif_device) do
+      camera_details =
+        %CameraDetails{camera_details | device: onvif_device}
+        |> get_network_interface()
+        |> get_ntp()
+        |> get_stream_profiles()
+        |> set_streams_form()
+
+      {:ok, assign(socket, devices: List.replace_at(devices, idx, camera_details))}
+    else
+      {:error, _reason} -> {:error, socket}
+    end
+  end
+
+  # the vendor may not be in the discovery scopes, then every client is tried
+  defp inactive_client(nil), do: nil
+
+  defp inactive_client(camera_details) do
+    url = base_url(camera_details)
+
+    clients =
+      case camera_details.probe |> Devices.Onvif.probe_vendor() |> Devices.camera_module() do
+        {:ok, client} -> [client]
+        {:error, _reason} -> Devices.camera_modules()
+      end
+
+    Enum.find(clients, &(&1.activation_status(url, []) == {:ok, :inactive}))
+  end
+
+  defp reset_auth_forms(socket) do
+    assign(socket,
+      auth_form: to_form(%{"username" => nil, "password" => nil}),
+      activation_form: to_form(%{"password" => nil, "password_confirmation" => nil})
+    )
+  end
+
+  defp activation_error(socket, field, message) do
+    assign(socket, activation_form: to_form(%{}, errors: [{field, {message, []}}]))
+  end
+
+  defp validate_activation_password(password, password), do: validate_password_rules(password)
+
+  defp validate_activation_password(_password, _confirmation),
+    do: {:error, {:password_confirmation, "Passwords do not match"}}
+
+  defp validate_password_rules(password) do
+    if String.length(password) in 8..64 and password =~ ~r/[A-Za-z]/ and password =~ ~r/\d/ do
+      :ok
+    else
+      {:error,
+       {:password, "Password must be 8 to 64 characters with at least a letter and a digit"}}
+    end
+  end
+
+  defp base_url(%CameraDetails{probe: probe}) do
+    case List.first(probe.address) do
+      nil -> "http://#{probe.device_ip}"
+      address -> URI.to_string(%URI{URI.parse(address) | path: nil, query: nil})
+    end
+  end
+
   defp format_error({:error, reason}),
     do: inspect(reason, pretty: true, limit: :infinity, printable_limit: :infinity)
 
@@ -1011,6 +1168,9 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
 
     %{camera_details | stream_profiles: profiles}
   end
+
+  defp set_streams_form(%{stream_profiles: nil} = camera_details),
+    do: set_streams_form(%{camera_details | stream_profiles: []})
 
   defp set_streams_form(%{stream_profiles: profiles} = camera_details) do
     main_stream = Enum.at(profiles, 0)

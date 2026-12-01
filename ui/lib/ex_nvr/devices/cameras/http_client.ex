@@ -15,6 +15,7 @@ defmodule ExNVR.Devices.Cameras.HttpClient do
           :not_inserted | :unformatted | :formatting | :ready | :bad | :unavailable
 
   @type firmware_info :: %{platform: String.t(), version: String.t(), model: String.t()}
+  @type activation_status :: :active | :inactive
 
   @type url :: binary()
   @type camera_opts :: Keyword.t()
@@ -94,6 +95,16 @@ defmodule ExNVR.Devices.Cameras.HttpClient do
   """
   @callback upgrade_firmware(url(), Path.t(), camera_opts()) :: :ok | error()
 
+  @doc """
+  Check if the camera is activated, factory-new cameras may have no password until activated.
+  """
+  @callback activation_status(url(), camera_opts()) :: {:ok, activation_status()} | error()
+
+  @doc """
+  Activate the camera by setting the admin password.
+  """
+  @callback activate(url(), password :: String.t(), camera_opts()) :: :ok | error()
+
   @optional_callbacks fetch_lpr_event: 2,
                       device_info: 2,
                       stream_profiles: 2,
@@ -107,7 +118,9 @@ defmodule ExNVR.Devices.Cameras.HttpClient do
                       format_sd_card: 2,
                       set_recording_settings: 3,
                       firmware_info: 2,
-                      upgrade_firmware: 3
+                      upgrade_firmware: 3,
+                      activation_status: 2,
+                      activate: 3
 
   defmacro __using__(_opts) do
     quote location: :keep do
@@ -155,6 +168,12 @@ defmodule ExNVR.Devices.Cameras.HttpClient do
       @impl true
       def upgrade_firmware(_url, _path, _opts), do: {:error, :not_implemented}
 
+      @impl true
+      def activation_status(_url, _opts), do: {:error, :not_implemented}
+
+      @impl true
+      def activate(_url, _password, _opts), do: {:error, :not_implemented}
+
       defoverridable fetch_lpr_event: 2,
                      device_info: 2,
                      stream_profiles: 2,
@@ -168,7 +187,9 @@ defmodule ExNVR.Devices.Cameras.HttpClient do
                      format_sd_card: 2,
                      set_recording_settings: 3,
                      firmware_info: 2,
-                     upgrade_firmware: 3
+                     upgrade_firmware: 3,
+                     activation_status: 2,
+                     activate: 3
     end
   end
 end

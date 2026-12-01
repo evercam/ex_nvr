@@ -29,6 +29,11 @@ defmodule ExNVR.Devices.Cameras.HttpClient.Milesight do
   @download_path "/dataloader.cgi"
   @update_path "/update.cgi"
   @page_size 100
+  @activation_iv "0123456789ABCDEF"
+  # the camera only answers the exact query sent by its web UI before login
+  @activation_query "JSON&company&oemtitle&softversion&oemindex&JSON&softversion&JSON&oemdeflang&softversion" <>
+                      "&company&oemtitle&JSON&productmodel&user.0-21&authority.0-21&privilege.0-21&JSON&enableanony" <>
+                      "&oemlang&user.0-19&isnewuser.0-19&macplugin&activestatus&pwdstrengthtype"
   @osd_fields ~w(streamIndex osdEnable osdString osdTextPosition osdDateTimeEnable osdDateTimePosition
                  osdDateTimeFormat osdFontSize osdFontColor osdBackgroundEnable osdBackgroundColor)
   # the camera hangs when searching long periods
@@ -294,6 +299,39 @@ defmodule ExNVR.Devices.Cameras.HttpClient.Milesight do
            |> HTTP.upload("file", path, opts)
            |> handle_http_response(& &1) do
       :ok
+    end
+  end
+
+  @impl true
+  def activation_status(url, _opts) do
+    (url <> "/activationData?" <> @activation_query)
+    |> Req.get(
+      retry: false,
+      receive_timeout: to_timeout(second: 5),
+      connect_options: [timeout: to_timeout(second: 5)]
+    )
+    |> case do
+      {:ok, %{status: 200, body: body}} -> {:ok, parse_activation_status(body)}
+      {:ok, _response} -> {:ok, :active}
+      error -> error
+    end
+  end
+
+  # same exchange as the camera web UI
+  @impl true
+  def activate(url, password, _opts) do
+    rsa_key = :public_key.generate_key({:rsa, 1024, 3})
+
+    with {:ok, aes_key, key_id} <- activation_challenge(url, rsa_key),
+         {:ok, body} <-
+           activation_request(
+             url <>
+               "/activedevice?Password=#{encrypt_password(aes_key, password)}&KeyID=#{key_id}"
+           ) do
+      case xml_tag(body, "key") do
+        "Success" -> :ok
+        reason -> {:error, {:activation_failed, reason}}
+      end
     end
   end
 
@@ -622,6 +660,76 @@ defmodule ExNVR.Devices.Cameras.HttpClient.Milesight do
   defp osd_font_size(:large), do: 3
   defp osd_font_size(:largest), do: 4
   defp osd_font_size(:auto), do: 5
+
+  defp parse_activation_status(body) do
+    with {:ok, %{"config_par" => params}} when is_list(params) <- decode_activation_data(body),
+         %{"activestatus" => status} when status not in ["1", 1] <-
+           Enum.find(params, &(is_map(&1) and is_map_key(&1, "activestatus"))) do
+      :inactive
+    else
+      _other -> :active
+    end
+  end
+
+  defp decode_activation_data(body) when is_map(body), do: {:ok, body}
+  defp decode_activation_data(body), do: Jason.decode(body)
+
+  # the camera encrypts an AES key with our public key, the public key is base64 encoded twice
+  defp activation_challenge(url, rsa_key) do
+    {:RSAPrivateKey, _version, modulus, _exponent, _d, _p, _q, _e1, _e2, _coef, _other} = rsa_key
+    public_key = modulus |> :binary.encode_unsigned() |> Base.encode64() |> Base.encode64()
+
+    with {:ok, body} <- activation_request(url <> "/challenge?PublicKey=" <> public_key),
+         key when is_binary(key) <- xml_tag(body, "key"),
+         key_id when is_binary(key_id) <- xml_tag(body, "keyID"),
+         {:ok, hex} <- Base.decode64(key),
+         {:ok, encrypted_key} <-
+           hex |> String.pad_leading(256, "0") |> Base.decode16(case: :mixed),
+         {:ok, aes_key} <- decrypt_aes_key(encrypted_key, rsa_key) do
+      {:ok, aes_key, key_id}
+    else
+      {:error, _reason} = error -> error
+      _other -> {:error, :invalid_challenge}
+    end
+  end
+
+  defp decrypt_aes_key(encrypted_key, rsa_key) do
+    case :public_key.decrypt_private(encrypted_key, rsa_key, rsa_padding: :rsa_pkcs1_padding) do
+      aes_key when byte_size(aes_key) in [16, 24, 32] -> {:ok, aes_key}
+      _other -> {:error, :invalid_challenge}
+    end
+  rescue
+    _error -> {:error, :invalid_challenge}
+  end
+
+  # the web UI prepends the AES key to the password and only escapes "+"
+  defp encrypt_password(aes_key, password) do
+    :crypto.crypto_one_time(
+      aes_cipher(byte_size(aes_key)),
+      aes_key,
+      @activation_iv,
+      aes_key <> password,
+      encrypt: true,
+      padding: :pkcs_padding
+    )
+    |> Base.encode64()
+    |> String.replace("+", "%2B")
+  end
+
+  defp aes_cipher(16), do: :aes_128_cbc
+  defp aes_cipher(24), do: :aes_192_cbc
+  defp aes_cipher(32), do: :aes_256_cbc
+
+  defp activation_request(url), do: url |> HTTP.get() |> handle_http_response(& &1)
+
+  defp xml_tag(body, tag) when is_binary(body) do
+    case Regex.run(~r"<#{tag}>(.*?)</#{tag}>"s, body, capture: :all_but_first) do
+      [value] -> value
+      nil -> nil
+    end
+  end
+
+  defp xml_tag(_body, _tag), do: nil
 
   defp handle_http_response({:ok, %{status: status, body: body}}, parser_fn)
        when status >= 200 and status < 300 do
