@@ -7,6 +7,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
   import Mimic
   import Phoenix.LiveViewTest
 
+  alias ExNVR.Devices.Cameras.HttpClient.Milesight
   alias ExNVR.Devices.Onvif.AutoConfig
   alias ExOnvif.Devices.{NetworkInterface, SystemDateAndTime}
   alias ExOnvif.Discovery.Probe
@@ -42,9 +43,11 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
     Mimic.copy(ExOnvif.Devices)
     Mimic.copy(ExOnvif.Media2)
     Mimic.copy(ExNVR.Devices.Onvif)
+    Mimic.copy(Milesight)
   end
 
   setup %{conn: conn} do
+    stub(ExOnvif.Devices, :get_network_protocols, fn _device -> {:ok, []} end)
     {:ok, conn: log_in_user(conn, user_fixture())}
   end
 
@@ -83,6 +86,97 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
     assert html =~ "Camera 2"
     assert html =~ "192.168.1.200"
     assert lv |> element("#192\\.168\\.1\\.200 button") |> has_element?()
+  end
+
+  test "wrong credentials accepted by device information", %{conn: conn} do
+    expect(ExOnvif.Discovery, :probe, fn _params -> @probes end)
+
+    expect(ExOnvif.Device, :init, fn probe, "admin", "wrong" ->
+      {:ok,
+       %ExOnvif.Device{address: List.first(probe.address), username: "admin", password: "wrong"}}
+    end)
+
+    expect(ExOnvif.Devices, :get_network_protocols, fn _device ->
+      {:error,
+       %ExOnvif.Fault{
+         code: %ExOnvif.Fault.Code{
+           value: "SOAP-ENV:Sender",
+           subcode: %ExOnvif.Fault.SubCode{value: "ter:NotAuthorized"}
+         },
+         reason: "Sender not authorized"
+       }}
+    end)
+
+    {:ok, lv, _html} = live(conn, ~p"/onvif-discovery")
+    lv |> element("button", "Scan Network") |> render_click()
+
+    expect(Milesight, :activation_status, fn "http://192.168.1.200", _opts -> {:ok, :active} end)
+    lv |> element("#192\\.168\\.1\\.200 button", "Authenticate") |> render_click()
+    assert_push_event(lv, "js-exec", %{to: "#camera-authentication", attr: "data-show"})
+
+    _html =
+      lv
+      |> element("#auth-form")
+      |> render_submit(%{username: "admin", password: "wrong", id: "192.168.1.200"})
+
+    assert lv |> element("#auth-form", "Invalid credentials") |> has_element?()
+    assert lv |> element("#192\\.168\\.1\\.200 button", "Authenticate") |> has_element?()
+  end
+
+  test "activate device", %{conn: conn} do
+    expect(ExOnvif.Discovery, :probe, fn _params -> @probes end)
+    stub(ExOnvif.Devices, :get_network_interfaces, fn _device -> {:error, :unavailable} end)
+    stub(ExOnvif.Media2, :get_profiles, fn _device -> {:ok, []} end)
+
+    {:ok, lv, _html} = live(conn, ~p"/onvif-discovery")
+    lv |> element("button", "Scan Network") |> render_click()
+
+    expect(Milesight, :activation_status, fn "http://192.168.1.200", _opts -> {:ok, :inactive} end)
+
+    lv |> element("#192\\.168\\.1\\.200 button", "Authenticate") |> render_click()
+    assert_push_event(lv, "js-exec", %{to: "#camera-activation", attr: "data-show"})
+
+    activation_form = element(lv, "#activation-form")
+
+    _html =
+      render_submit(activation_form, %{
+        password: "Password12",
+        password_confirmation: "Password34",
+        id: "192.168.1.200"
+      })
+
+    assert lv |> element("#activation-form", "Passwords do not match") |> has_element?()
+
+    _html =
+      render_submit(activation_form, %{
+        password: "short",
+        password_confirmation: "short",
+        id: "192.168.1.200"
+      })
+
+    assert lv
+           |> element("#activation-form", "Password must be 8 to 64 characters")
+           |> has_element?()
+
+    expect(Milesight, :activate, fn "http://192.168.1.200", "Password12", _opts -> :ok end)
+
+    expect(ExOnvif.Device, :init, fn probe, "admin", "Password12" ->
+      {:ok,
+       %ExOnvif.Device{
+         address: List.first(probe.address),
+         username: "admin",
+         password: "Password12",
+         media_ver20_service_path: "/onvif/Media2"
+       }}
+    end)
+
+    render_submit(activation_form, %{
+      password: "Password12",
+      password_confirmation: "Password12",
+      id: "192.168.1.200"
+    })
+
+    assert lv |> element("#192\\.168\\.1\\.200 button", "View Details") |> has_element?()
   end
 
   describe "Render details" do
@@ -247,8 +341,8 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
         {:error, "Invalid Credentials"}
       end)
 
-      html = render_submit(auth_form, %{username: "admin", password: "pass", id: "192.168.1.200"})
-      assert html =~ "Invalid credentials"
+      render_submit(auth_form, %{username: "admin", password: "pass", id: "192.168.1.200"})
+      assert lv |> element("#auth-form", "Invalid credentials") |> has_element?()
 
       html = render_submit(auth_form, %{username: "admin", password: "pass", id: "192.168.1.2"})
       assert html =~ "could not find device with id"
@@ -309,7 +403,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
         %AutoConfig{main_stream: :ok}
       end)
 
-      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:error, :unavailable} end)
+      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:ok, []} end)
       stub(ExOnvif.Devices, :get_system_date_and_time, fn _device -> {:error, :unavailable} end)
 
       {:ok, lv, _html} = live(conn, ~p"/onvif-discovery")
@@ -353,7 +447,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
         :ok
       end)
 
-      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:error, :unavailable} end)
+      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:ok, []} end)
       stub(ExOnvif.Devices, :get_system_date_and_time, fn _device -> {:error, :unavailable} end)
 
       {:ok, lv, _html} = live(conn, ~p"/onvif-discovery")
@@ -430,7 +524,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
       end)
 
       # camera settings are reloaded after auto configuration
-      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:error, :unavailable} end)
+      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:ok, []} end)
       stub(ExOnvif.Devices, :get_system_date_and_time, fn _device -> {:error, :unavailable} end)
 
       {:ok, lv, _html} =

@@ -542,4 +542,98 @@ defmodule ExNVR.Devices.Cameras.HttpClient.MilesightTest do
       "aaData" => rows
     })
   end
+
+  describe "activation_status/2" do
+    test "inactive camera", %{bypass: bypass, url: url} do
+      Bypass.expect_once(bypass, "GET", "/activationData", fn conn ->
+        assert conn.query_string =~ ~r/^JSON&company.*&activestatus&pwdstrengthtype$/
+        Conn.resp(conn, 200, ~s({"config_par":[{"activestatus":"0"}]}))
+      end)
+
+      assert {:ok, :inactive} = Milesight.activation_status(url, [])
+    end
+
+    test "active camera", %{bypass: bypass, url: url} do
+      Bypass.expect_once(bypass, "GET", "/activationData", fn conn ->
+        Conn.resp(conn, 200, ~s({"config_par":[{"activestatus":"1"}]}))
+      end)
+
+      assert {:ok, :active} = Milesight.activation_status(url, [])
+    end
+
+    test "unauthorized or unknown reply", %{bypass: bypass, url: url} do
+      Bypass.expect(bypass, "GET", "/activationData", &Conn.resp(&1, 401, "Unauthorized"))
+      assert {:ok, :active} = Milesight.activation_status(url, [])
+
+      Bypass.expect(bypass, "GET", "/activationData", &Conn.resp(&1, 200, "<html></html>"))
+      assert {:ok, :active} = Milesight.activation_status(url, [])
+    end
+  end
+
+  describe "activate/3" do
+    @aes_key "4DEE3257E9E599A0C1368621B961C5A2"
+    @iv "0123456789ABCDEF"
+
+    test "sets the admin password", %{bypass: bypass, url: url} do
+      password = "Pass+word1/="
+      expect_challenge(bypass)
+
+      Bypass.expect_once(bypass, "GET", "/activedevice", fn conn ->
+        ["Password=" <> encrypted, "KeyID=1754891583"] = String.split(conn.query_string, "&")
+
+        plaintext =
+          :crypto.crypto_one_time(
+            :aes_256_cbc,
+            @aes_key,
+            @iv,
+            encrypted |> String.replace("%2B", "+") |> Base.decode64!(),
+            encrypt: false,
+            padding: :pkcs_padding
+          )
+
+        assert plaintext == @aes_key <> password
+        Conn.resp(conn, 200, activation_reply("Success", ""))
+      end)
+
+      assert :ok = Milesight.activate(url, password, [])
+    end
+
+    test "returns activation errors", %{bypass: bypass, url: url} do
+      expect_challenge(bypass)
+
+      Bypass.expect_once(bypass, "GET", "/activedevice", fn conn ->
+        Conn.resp(conn, 200, activation_reply("Failed", ""))
+      end)
+
+      assert {:error, {:activation_failed, "Failed"}} = Milesight.activate(url, "Password1!", [])
+    end
+
+    test "rejects invalid challenge", %{bypass: bypass, url: url} do
+      Bypass.expect_once(bypass, "GET", "/challenge", fn conn ->
+        Conn.resp(conn, 200, activation_reply("not base64!", "1"))
+      end)
+
+      assert {:error, :invalid_challenge} = Milesight.activate(url, "Password1!", [])
+    end
+
+    defp expect_challenge(bypass) do
+      Bypass.expect_once(bypass, "GET", "/challenge", fn conn ->
+        "PublicKey=" <> public_key = conn.query_string
+        modulus = public_key |> Base.decode64!() |> Base.decode64!() |> :binary.decode_unsigned()
+
+        encrypted_key =
+          :public_key.encrypt_public(@aes_key, {:RSAPublicKey, modulus, 3},
+            rsa_padding: :rsa_pkcs1_padding
+          )
+
+        key = encrypted_key |> Base.encode16(case: :lower) |> Base.encode64()
+        Conn.resp(conn, 200, activation_reply(key, "1754891583"))
+      end)
+    end
+
+    defp activation_reply(key, key_id) do
+      ~s(<?xml version="1.0" encoding="UTF-8"?><Challenge version="2.0" xmlns="http://www.milesight.com/ver20/XMLSchema">) <>
+        "<key>#{key}</key><keyID>#{key_id}</keyID></Challenge>"
+    end
+  end
 end

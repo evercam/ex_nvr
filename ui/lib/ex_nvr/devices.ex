@@ -293,10 +293,14 @@ defmodule ExNVR.Devices do
     {:ok, {http_url, opts}}
   end
 
-  defp camera_module(:axis), do: {:ok, Axis}
-  defp camera_module(:hik), do: {:ok, Hik}
-  defp camera_module(:milesight), do: {:ok, Milesight}
-  defp camera_module(_vendor), do: {:error, :not_implemented}
+  @spec camera_module(atom()) :: {:ok, module()} | {:error, :not_implemented}
+  def camera_module(:axis), do: {:ok, Axis}
+  def camera_module(:hik), do: {:ok, Hik}
+  def camera_module(:milesight), do: {:ok, Milesight}
+  def camera_module(_vendor), do: {:error, :not_implemented}
+
+  @spec camera_modules() :: [module()]
+  def camera_modules, do: [Axis, Hik, Milesight]
 
   defp camera_module!(vendor) do
     case camera_module(vendor) do
