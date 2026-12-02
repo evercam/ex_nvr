@@ -106,11 +106,11 @@ defmodule ExNVR.Nerves.RemoteConfigurer do
       Task.async(fn -> connect_to_netbird(config) end),
       Task.async(fn -> format_hdd() end),
       Task.async(fn -> create_user(config) end),
-      Task.async(fn -> configure_grafana_agent(config) end),
-      Task.async(fn -> configure_gateway(config) end)
+      Task.async(fn -> configure_grafana_agent(config) end)
     ]
 
-    Task.await_many(tasks, :infinity)
+    # last, the router LAN change briefly cuts the network
+    Task.await_many(tasks, :infinity) ++ [configure_gateway(config)]
   end
 
   defp configure_gateway(config) do
@@ -228,8 +228,23 @@ defmodule ExNVR.Nerves.RemoteConfigurer do
 
   defp finalize_config(steps, kit_serial) do
     SystemSettings.update!(%{"kit_serial" => kit_serial})
-    :ok = RemoteConnection.push_and_wait("config-completed", steps, @call_timeout)
+    :ok = push_config_completed(steps, 10)
     SystemSettings.update!(%{"configured" => true})
+  end
+
+  # the remote connection may still be rejoining after the router LAN change
+  defp push_config_completed(steps, attempts) do
+    case RemoteConnection.push_and_wait("config-completed", steps, @call_timeout) do
+      :ok ->
+        :ok
+
+      error when attempts <= 1 ->
+        error
+
+      _error ->
+        Process.sleep(to_timeout(second: 5))
+        push_config_completed(steps, attempts - 1)
+    end
   end
 
   defp get_disk_first_part(path) do
