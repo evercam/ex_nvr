@@ -53,21 +53,22 @@ uci set network.@wireguard_wg_tun0[0].persistent_keepalive='25'
 
 <% end %>
 
-api put /date_time/ntp/client/config/ntpclient "$(cat <<EOF
-{
-  "data": {
-    ".type": "ntpclient",
-    "zoneName": "<%= @timezone %>",
-    "gps_sync": "0"
-  }
-}
-EOF
-)"
+# gps_sync only exists on routers with GPS, others reject the whole request
+NTP_OUTPUT=$(api put /date_time/ntp/client/config/ntpclient '{"data": {".type": "ntpclient", "zoneName": "<%= @timezone %>", "gps_sync": "0"}}')
+echo "$NTP_OUTPUT"
+if echo "$NTP_OUTPUT" | grep -q '"source":"gps_sync"'; then
+  api put /date_time/ntp/client/config/ntpclient '{"data": {".type": "ntpclient", "zoneName": "<%= @timezone %>"}}'
+fi
 
 # root and UI password change
 echo -e '<%= @password %>\n<%= @password %>' | passwd admin
 echo -e '<%= @password %>\n<%= @password %>' | passwd root
-uci set vuci.main.firstlogin='0' && uci commit && /etc/init.d/vuci reload
+# vuci is gone on newer RutOS
+if uci -q get vuci.main >/dev/null; then
+  uci set vuci.main.firstlogin='0'
+  uci commit vuci
+  [ -x /etc/init.d/vuci ] && /etc/init.d/vuci reload
+fi
 
 # delete Factory PF rules
 while uci -q delete firewall.@redirect[]; do :; done
@@ -195,13 +196,45 @@ uci commit uhttpd
 uci set wireless.@wifi-iface[0].key='<%= @wifi_password %>'
 uci commit wireless
 
+# Camera factory subnets, routed and masqueraded so the NVR reaches cameras before they get a LAN address
+LAN_ZONE=$(uci show firewall | sed -n "s/^\(firewall\.[^.]*\)\.name='lan'$/\1/p" | head -n 1)
+
+<%= for {subnet, i} <- Enum.with_index(@camera_subnets) do %>
+uci -q delete network.cam_net<%= i %>
+uci set network.cam_net<%= i %>=interface
+uci set network.cam_net<%= i %>.proto='static'
+uci set network.cam_net<%= i %>.device='br-lan'
+uci set network.cam_net<%= i %>.ipaddr='<%= subnet.address %>'
+uci set network.cam_net<%= i %>.netmask='<%= subnet.netmask %>'
+uci show "$LAN_ZONE.network" | grep -q "'cam_net<%= i %>'" || uci add_list "$LAN_ZONE.network"='cam_net<%= i %>'
+
+uci -q delete firewall.cam_nat<%= i %>
+uci set firewall.cam_nat<%= i %>=nat
+uci set firewall.cam_nat<%= i %>.name='CAM_NET<%= i %>'
+uci set firewall.cam_nat<%= i %>.src='lan'
+uci set firewall.cam_nat<%= i %>.dest_ip='<%= subnet.cidr %>'
+uci set firewall.cam_nat<%= i %>.proto='all'
+uci set firewall.cam_nat<%= i %>.target='MASQUERADE'
+<% end %>
+
+# DHCP pool away from static cameras (.101+) and the NVR
+uci set dhcp.lan.start='150'
+uci set dhcp.lan.limit='100'
+uci -q delete dhcp.nvr
+<%= if @nvr_mac do %>
+uci set dhcp.nvr=host
+uci set dhcp.nvr.name='nvr'
+uci set dhcp.nvr.mac='<%= @nvr_mac %>'
+uci set dhcp.nvr.ip='<%= @nvr_address %>'
+<% end %>
+
 # Change Network LAN subnet
-#uci set network.lan.ipaddr=<%= @lan_address %>
-#uci commit network.lan
+uci set network.lan.ipaddr='<%= @lan_address %>'
+uci set network.lan.netmask='255.255.255.0'
 
-/etc/init.d/firewall reload
-/etc/init.d/network reload
+uci commit network
+uci commit firewall
+uci commit dhcp
 
-# Firmware upgrade
-/etc/init.d/dfota start
-rut_fota -f -s -k
+# applied detached, the LAN change drops this SSH session
+(sleep 5; /etc/init.d/network reload; /etc/init.d/firewall reload; /etc/init.d/dnsmasq restart; /etc/init.d/dfota start; rut_fota -f -s -k) </dev/null >/dev/null 2>&1 &

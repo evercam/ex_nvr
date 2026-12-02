@@ -7,6 +7,12 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
   alias ExNVR.RemoteConnection
 
   @router_username "admin"
+  @lan_address "192.168.8.1"
+  @nvr_host 100
+  @camera_subnets ["192.168.5.1/24", "192.168.1.1/24", "192.168.0.1/24"]
+  @reload_delay to_timeout(second: 20)
+  @gateway_timeout to_timeout(minute: 1)
+  @gateway_poll_interval to_timeout(second: 2)
 
   @spec configure(map()) :: Step.t()
   def configure(%{"default_password" => passwd}) do
@@ -23,7 +29,8 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
     with {:ok, info} <- RUT.system_information(),
          info <- %{serial_number: info.serial, model: info.model},
          {:ok, new_config} <- RemoteConnection.push_and_wait("router-info", info),
-         {:ok, output} <- do_configure(curr_passwd, new_config) do
+         {:ok, output} <- do_configure(curr_passwd, new_config),
+         :ok <- wait_for_new_lan(new_config["lan_address"] || @lan_address) do
       SystemSettings.update!(%{
         "router" => %{"password" => new_config["password"], "username" => @router_username}
       })
@@ -64,7 +71,9 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
 
     with {:ok, ref} <- :ssh.connect(String.to_charlist(ip_addr), 22, ssh_params),
          {:ok, channel} <- :ssh_connection.session_channel(ref, 5000) do
-      params = assigns_from_config(new_config)
+      params =
+        assigns_from_config(new_config, VintageNet.get(["interface", "eth0", "mac_address"]))
+
       cmd_path = Path.join(:code.priv_dir(:ex_nvr_fw), "router/config.eex")
 
       Logger.info("[RemoteConfigurer] Executing router configuration script")
@@ -99,12 +108,25 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
     end
   end
 
-  defp assigns_from_config(config) do
+  @doc false
+  @spec assigns_from_config(map(), String.t() | nil) :: Keyword.t()
+  def assigns_from_config(config, nvr_mac) do
+    lan_address = config["lan_address"] || @lan_address
+    lan_cidr = parse_subnet(lan_address <> "/24").cidr
+
+    camera_subnets =
+      (config["camera_subnets"] || @camera_subnets)
+      |> Enum.map(&parse_subnet/1)
+      |> Enum.reject(&(&1.cidr == lan_cidr))
+
     [
       wifi_password: config["password"],
       password: config["password"],
       timezone: config["timezone"] || "UTC",
-      lan_address: config["lan_address"] || "192.168.8.1",
+      lan_address: lan_address,
+      camera_subnets: camera_subnets,
+      nvr_address: config["nvr_address"] || host_address(lan_address, @nvr_host),
+      nvr_mac: nvr_mac,
       configure_wg?: config["private_key"] != nil,
       wg_private_key: config["private_key"],
       wg_public_key: config["public_key"],
@@ -112,5 +134,59 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
       wg_server_ip: config["server_ip"],
       wg_server_public_key: config["server_public_key"]
     ]
+  end
+
+  @doc false
+  @spec parse_subnet(String.t()) :: %{address: String.t(), netmask: String.t(), cidr: String.t()}
+  def parse_subnet(subnet) do
+    [address, prefix] = String.split(subnet, "/")
+    prefix = String.to_integer(prefix)
+    {:ok, {a, b, c, d}} = address |> String.to_charlist() |> :inet.parse_ipv4strict_address()
+
+    <<network::bitstring-size(prefix), _host::bitstring>> = <<a, b, c, d>>
+    host_size = 32 - prefix
+
+    %{
+      address: address,
+      netmask: ntoa(<<-1::size(prefix), 0::size(host_size)>>),
+      cidr: "#{ntoa(<<network::bitstring, 0::size(host_size)>>)}/#{prefix}"
+    }
+  end
+
+  defp host_address(address, host) do
+    {:ok, {a, b, c, _d}} = address |> String.to_charlist() |> :inet.parse_ipv4strict_address()
+    "#{a}.#{b}.#{c}.#{host}"
+  end
+
+  defp ntoa(<<a, b, c, d>>), do: {a, b, c, d} |> :inet.ntoa() |> to_string()
+
+  # the router keeps the old lease valid only if its old subnet is a camera subnet, renew to be safe
+  defp wait_for_new_lan(lan_address) do
+    Process.sleep(@reload_delay)
+
+    Enum.reduce_while(1..2, {:error, :gateway_not_updated}, fn _attempt, error ->
+      renew_lease()
+      if wait_for_gateway(lan_address, @gateway_timeout), do: {:halt, :ok}, else: {:cont, error}
+    end)
+  end
+
+  defp renew_lease do
+    Logger.info("[RemoteConfigurer] Renewing eth0 DHCP lease after router LAN change")
+    config = VintageNet.get_configuration("eth0")
+    VintageNet.deconfigure("eth0", persist: false)
+    VintageNet.configure("eth0", config, persist: false)
+  end
+
+  defp wait_for_gateway(_lan_address, timeout) when timeout <= 0, do: false
+
+  defp wait_for_gateway(lan_address, timeout) do
+    case Utils.get_default_gateway() do
+      {:ok, ^lan_address} ->
+        true
+
+      _other ->
+        Process.sleep(@gateway_poll_interval)
+        wait_for_gateway(lan_address, timeout - @gateway_poll_interval)
+    end
   end
 end
