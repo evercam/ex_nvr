@@ -294,9 +294,7 @@ defmodule ExNVR.Elements.VideoBuffererDurationTest do
 
     spec = [
       child(:source, %Source{output: chunk_file(@h264_fixture)})
-      |> child(:parser, %Membrane.H264.Parser{
-        generate_best_effort_timestamps: %{framerate: {20, 1}}
-      })
+      |> child(:parser, %ExNVR.Support.H26xParser{codec: :h264, framerate: {20, 1}})
       |> child(:timestamper, Timestamper)
       |> child(:video_bufferer, %VideoBufferer{
         topic: topic,
