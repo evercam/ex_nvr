@@ -361,7 +361,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
     opts = [
       timezone: settings.timezone,
       network: %NetworkSettings{},
-      used_addresses: discovered_addresses(socket.assigns.devices),
+      used_addresses: used_addresses(socket.assigns.devices),
       steps: steps
     ]
 
