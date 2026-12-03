@@ -7,6 +7,7 @@ defmodule ExNVR.Devices.OnvifTest do
     DateTimeSettings,
     Firmware,
     ImageSettings,
+    NetworkSettings,
     RecordingSettings,
     Timezones
   }
@@ -14,6 +15,7 @@ defmodule ExNVR.Devices.OnvifTest do
   alias ExNVR.Devices.Cameras.HttpClient.Milesight
   alias ExNVR.Devices.Onvif
   alias ExNVR.Devices.Onvif.AutoConfig
+  alias ExOnvif.Devices.NetworkInterface
 
   @device %ExOnvif.Device{manufacturer: "HIKVISION"}
 
@@ -28,6 +30,7 @@ defmodule ExNVR.Devices.OnvifTest do
     stub(ExOnvif.Media2, :get_profiles, fn _device -> {:error, :unavailable} end)
     stub(Milesight, :sd_card_status, fn _url, _opts -> {:ok, :ready} end)
     stub(Milesight, :set_recording_settings, fn _url, _settings, _opts -> :ok end)
+    stub(ExOnvif.Devices, :get_network_interfaces, fn _device -> {:error, :unavailable} end)
     :ok
   end
 
@@ -185,14 +188,16 @@ defmodule ExNVR.Devices.OnvifTest do
                :streams,
                :image_settings,
                :osd,
-               :sd_card
+               :sd_card,
+               :network
              ]
 
-      assert Onvif.auto_config_steps(@device) == [:date_time, :streams]
+      assert Onvif.auto_config_steps(@device) == [:date_time, :streams, :network]
 
       assert Onvif.auto_config_steps(%ExOnvif.Device{manufacturer: "AXIS"}) == [
                :date_time,
-               :streams
+               :streams,
+               :network
              ]
     end
 
@@ -345,6 +350,153 @@ defmodule ExNVR.Devices.OnvifTest do
       assert_received {:progress, {:error, :checksum_mismatch}}
       refute_received {:progress, :uploading}
     end
+  end
+
+  describe "assign_static_ip/3" do
+    @camera %ExOnvif.Device{
+      address: "http://192.168.5.190",
+      username: "admin",
+      password: "pass",
+      manufacturer: "HIKVISION"
+    }
+    setup do
+      stub(ExOnvif.Devices, :get_network_interfaces, fn _device -> {:ok, [interface(true)]} end)
+      stub(ExOnvif.Devices, :set_network_default_gateway, fn _device, _gateway -> :ok end)
+      stub(ExOnvif.Devices, :set_dns, fn _device, _dns -> :ok end)
+      :ok
+    end
+
+    test "moves the camera to the first free address" do
+      expect(ExOnvif.Devices, :set_network_interfaces, fn @camera, "eth0", config ->
+        assert %{ipv4: %{enabled: true, dhcp: false, manual: [manual]}} = config
+        assert %{address: "192.168.8.103", prefix_length: 24} = manual
+        {:ok, true}
+      end)
+
+      expect(ExOnvif.Devices, :system_reboot, fn @camera -> {:ok, %{message: "rebooting"}} end)
+
+      new_device = %{@camera | address: "http://192.168.8.103"}
+
+      ExOnvif.Device
+      |> expect(:new, fn "http://192.168.8.103", "admin", "pass" -> {:error, :econnrefused} end)
+      |> expect(:new, fn "http://192.168.8.103", "admin", "pass" -> {:ok, new_device} end)
+
+      expect(ExOnvif.Devices, :set_network_default_gateway, fn ^new_device, ["192.168.8.1"] ->
+        :ok
+      end)
+
+      expect(ExOnvif.Devices, :set_dns, fn ^new_device, ["192.168.8.1"] -> :ok end)
+
+      assert {:ok, %{from: "192.168.5.190", to: "192.168.8.103", device: ^new_device}} =
+               Onvif.assign_static_ip(@camera, %NetworkSettings{}, opts())
+    end
+
+    test "the connection dropped by the switch counts as applied" do
+      expect(ExOnvif.Devices, :set_network_interfaces, fn _device, _token, _config ->
+        {:error, %{status: nil, response: :closed}}
+      end)
+
+      reject(ExOnvif.Devices, :system_reboot, 1)
+
+      expect(ExOnvif.Device, :new, fn url, _user, _password ->
+        {:ok, %{@camera | address: url}}
+      end)
+
+      assert {:ok, %{to: "192.168.8.103"}} =
+               Onvif.assign_static_ip(@camera, %NetworkSettings{}, opts())
+    end
+
+    test "keeps the address of a camera already static in the network" do
+      camera = %{@camera | address: "http://192.168.8.110"}
+
+      stub(ExOnvif.Devices, :get_network_interfaces, fn _device ->
+        {:ok, [interface(false, "192.168.8.110")]}
+      end)
+
+      reject(ExOnvif.Devices, :set_network_interfaces, 3)
+      expect(ExOnvif.Devices, :set_dns, fn ^camera, ["192.168.8.1"] -> :ok end)
+
+      assert {:ok, %{from: "192.168.8.110", to: "192.168.8.110", device: ^camera}} =
+               Onvif.assign_static_ip(camera, %NetworkSettings{}, opts())
+    end
+
+    test "camera unreachable on its new address" do
+      stub(ExOnvif.Devices, :set_network_interfaces, fn _device, _token, _config ->
+        {:ok, false}
+      end)
+
+      stub(ExOnvif.Device, :new, fn _url, _user, _password -> {:error, :timeout} end)
+      reject(ExOnvif.Devices, :set_network_default_gateway, 2)
+
+      assert {:error, {:unreachable, "192.168.8.103"}} =
+               Onvif.assign_static_ip(@camera, %NetworkSettings{}, opts())
+    end
+
+    test "camera rejects the address" do
+      fault = %ExOnvif.Fault{code: %{value: "env:Sender"}, reason: "Invalid address"}
+
+      expect(ExOnvif.Devices, :set_network_interfaces, fn _device, _token, _config ->
+        {:error, fault}
+      end)
+
+      reject(ExOnvif.Device, :new, 3)
+
+      assert {:error, ^fault} = Onvif.assign_static_ip(@camera, %NetworkSettings{}, opts())
+    end
+
+    test "no free address" do
+      settings = %NetworkSettings{subnet: "192.168.8.0/30", first_host: 1}
+
+      assert {:error, :no_free_address} =
+               Onvif.assign_static_ip(@camera, settings,
+                 used_addresses: ["192.168.8.1", "192.168.8.2"]
+               )
+    end
+
+    test "runs last in auto_configure/2" do
+      expect(ExOnvif.Devices, :set_network_interfaces, fn _device, _token, _config ->
+        send(self(), :network)
+        {:ok, false}
+      end)
+
+      expect(ExOnvif.Media2, :get_profiles, fn _device ->
+        send(self(), :profiles)
+        {:error, :unavailable}
+      end)
+
+      stub(ExOnvif.Device, :new, fn url, _user, _password -> {:ok, %{@camera | address: url}} end)
+
+      assert %AutoConfig{network: {:ok, %{to: "192.168.8.103"}}} =
+               Onvif.auto_configure(@camera, [steps: [:network, :streams]] ++ opts())
+
+      assert {:messages, [:profiles, :network]} = Process.info(self(), :messages)
+    end
+
+    defp opts,
+      do: [poll_interval: 0, timeout: 50, used_addresses: ["192.168.8.101", "192.168.8.102"]]
+
+    defp interface(dhcp, address \\ "192.168.5.190") do
+      %NetworkInterface{
+        token: "eth0",
+        enabled: true,
+        ipv4: %NetworkInterface.IPv4{
+          enabled: true,
+          config: %NetworkInterface.IPv4.Config{
+            dhcp: dhcp,
+            manual: %NetworkInterface.PrefixedIPAddress{address: address, prefix_length: 24}
+          }
+        }
+      }
+    end
+  end
+
+  test "NetworkSettings" do
+    settings = %NetworkSettings{subnet: "10.0.0.0/30", first_host: 1}
+    assert Enum.to_list(NetworkSettings.hosts(settings)) == ["10.0.0.1", "10.0.0.2"]
+    assert NetworkSettings.prefix_length(%NetworkSettings{}) == 24
+    assert NetworkSettings.in_subnet?("192.168.8.0/24", "192.168.8.254")
+    refute NetworkSettings.in_subnet?("192.168.8.0/24", "192.168.5.1")
+    refute NetworkSettings.in_subnet?("not a subnet", "192.168.8.1")
   end
 
   test "timezones" do

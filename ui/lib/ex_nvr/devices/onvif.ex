@@ -9,6 +9,7 @@ defmodule ExNVR.Devices.Onvif do
     DateTimeSettings,
     Firmware,
     ImageSettings,
+    NetworkSettings,
     OSD,
     RecordingSettings,
     Timezones
@@ -16,16 +17,21 @@ defmodule ExNVR.Devices.Onvif do
 
   alias ExNVR.Devices.Cameras.HttpClient.Milesight
   alias ExNVR.Model.Device
-  alias ExOnvif.Devices.{NTP, SystemDateAndTime}
+  alias ExOnvif.Devices.{NetworkInterfaceSetConfiguration, NTP, SystemDateAndTime}
   alias ExOnvif.Media2
   alias ExOnvif.Media2.Profile.VideoEncoder
   alias ExOnvif.Search
   alias ExOnvif.Search.{FindRecordings, GetRecordingSearchResults}
 
+  @type step :: :date_time | :streams | :image_settings | :osd | :sd_card | :firmware | :network
+  @type address_change :: %{from: String.t(), to: String.t(), device: ExOnvif.Device.t()}
+
   @milesight_vendors ["Milesight Technology Co.,Ltd.", "EVERCAM LTD"]
   @ntp_server "time1.google.com"
   @firmware_poll_interval to_timeout(second: 15)
   @firmware_upgrade_timeout to_timeout(minute: 10)
+  @address_poll_interval to_timeout(second: 5)
+  @address_change_timeout to_timeout(minute: 3)
 
   @spec discover(Keyword.t()) :: [ExOnvif.Discovery.Probe.t()]
   def discover(options) do
@@ -103,18 +109,16 @@ defmodule ExNVR.Devices.Onvif do
     end
   end
 
-  @type step :: :date_time | :streams | :image_settings | :osd | :sd_card | :firmware
-
   @doc """
   Get the auto configuration steps supported by the camera.
   """
   @spec auto_config_steps(ExOnvif.Device.t()) :: [step()]
   def auto_config_steps(%{manufacturer: vendor}) when vendor in @milesight_vendors do
-    steps = [:date_time, :streams, :image_settings, :osd, :sd_card]
+    steps = [:date_time, :streams, :image_settings, :osd, :sd_card, :network]
     if Firmware.available?(), do: [:firmware | steps], else: steps
   end
 
-  def auto_config_steps(_onvif_device), do: [:date_time, :streams]
+  def auto_config_steps(_onvif_device), do: [:date_time, :streams, :network]
 
   @doc """
   Auto configure cameras.
@@ -122,6 +126,8 @@ defmodule ExNVR.Devices.Onvif do
   Options:
     * `timezone` - IANA timezone of the camera, the date & time step is skipped if not provided.
     * `steps` - the steps to run, defaults to `auto_config_steps/1`.
+    * `network` - `NetworkSettings` of the network step, it runs last as it changes the camera address.
+    * `used_addresses` - addresses not to assign (e.g. NVR devices and discovered cameras).
   """
   @spec auto_configure(ExOnvif.Device.t(), Keyword.t()) :: AutoConfig.t()
   def auto_configure(onvif_device, opts \\ []) do
@@ -134,6 +140,24 @@ defmodule ExNVR.Devices.Onvif do
       &configure_date_time(&1, onvif_device, opts[:timezone])
     )
     |> do_auto_configure(onvif_device, opts)
+    |> maybe_configure(opts[:steps], :network, &configure_network(&1, onvif_device, opts))
+  end
+
+  @doc """
+  Move the camera to a static address of the network, the first free host from `first_host`.
+
+  A camera already static in the network keeps its address. The gateway and DNS are set once
+  the camera answers on its new address.
+  """
+  @spec assign_static_ip(ExOnvif.Device.t(), NetworkSettings.t(), Keyword.t()) ::
+          {:ok, address_change()} | {:error, term()}
+  def assign_static_ip(onvif_device, %NetworkSettings{} = settings, opts \\ []) do
+    with {:ok, interface} <- enabled_interface(onvif_device),
+         {:ok, device} <- maybe_change_address(onvif_device, interface, settings, opts),
+         :ok <- ExOnvif.Devices.set_network_default_gateway(device, [settings.gateway]),
+         :ok <- ExOnvif.Devices.set_dns(device, [settings.dns]) do
+      {:ok, %{from: host(onvif_device), to: host(device), device: device}}
+    end
   end
 
   @doc """
@@ -172,22 +196,30 @@ defmodule ExNVR.Devices.Onvif do
   end
 
   defp wait_for_firmware(url, version, camera_opts, opts) do
-    interval = Keyword.get(opts, :poll_interval, @firmware_poll_interval)
-    timeout = Keyword.get(opts, :timeout, @firmware_upgrade_timeout)
-    deadline = System.monotonic_time(:millisecond) + timeout
+    opts =
+      opts
+      |> Keyword.put_new(:poll_interval, @firmware_poll_interval)
+      |> Keyword.put_new(:timeout, @firmware_upgrade_timeout)
+
+    # the camera is down while upgrading
+    poll(opts, {:upgrade_timeout, version}, fn ->
+      case Milesight.firmware_info(url, camera_opts) do
+        {:ok, %{version: ^version}} -> :ok
+        _not_yet -> nil
+      end
+    end)
+  end
+
+  defp poll(opts, timeout_reason, poll_fn) do
+    deadline = System.monotonic_time(:millisecond) + opts[:timeout]
 
     Stream.repeatedly(fn ->
-      Process.sleep(interval)
-      Milesight.firmware_info(url, camera_opts)
+      Process.sleep(opts[:poll_interval])
+      poll_fn.()
     end)
     |> Enum.find_value(fn
-      {:ok, %{version: ^version}} ->
-        :ok
-
-      # the camera is down while upgrading
-      _not_yet ->
-        if System.monotonic_time(:millisecond) >= deadline,
-          do: {:error, {:upgrade_timeout, version}}
+      nil -> if System.monotonic_time(:millisecond) >= deadline, do: {:error, timeout_reason}
+      result -> result
     end)
   end
 
@@ -351,6 +383,107 @@ defmodule ExNVR.Devices.Onvif do
       serial: onvif_device.serial_number
     }
   end
+
+  defp configure_network(auto_config, onvif_device, opts) do
+    settings = Keyword.get(opts, :network, %NetworkSettings{})
+    Logger.info("[Onvif] Assign a static address in #{settings.subnet}")
+
+    case assign_static_ip(onvif_device, settings, opts) do
+      {:ok, change} ->
+        %{auto_config | network: {:ok, change}}
+
+      {:error, reason} = error ->
+        Logger.error("[Onvif] could not assign a static address: #{inspect(reason)}")
+        %{auto_config | network: error}
+    end
+  end
+
+  defp enabled_interface(onvif_device) do
+    with {:ok, interfaces} <- ExOnvif.Devices.get_network_interfaces(onvif_device) do
+      case Enum.find(interfaces, & &1.enabled) do
+        nil -> {:error, :no_network_interface}
+        interface -> {:ok, interface}
+      end
+    end
+  end
+
+  defp maybe_change_address(onvif_device, interface, settings, opts) do
+    if static_in_subnet?(interface, settings.subnet) do
+      {:ok, onvif_device}
+    else
+      with {:ok, address} <- free_address(settings, opts),
+           :ok <- set_address(onvif_device, interface.token, address, settings) do
+        wait_for_address(onvif_device, address, opts)
+      end
+    end
+  end
+
+  defp static_in_subnet?(interface, subnet) do
+    case interface.ipv4 do
+      %{config: %{dhcp: false, manual: %{address: address}}} ->
+        NetworkSettings.in_subnet?(subnet, address)
+
+      _other ->
+        false
+    end
+  end
+
+  defp free_address(settings, opts) do
+    used = opts |> Keyword.get(:used_addresses, []) |> MapSet.new()
+
+    settings
+    |> NetworkSettings.hosts()
+    |> Enum.find(&(not MapSet.member?(used, &1)))
+    |> case do
+      nil -> {:error, :no_free_address}
+      address -> {:ok, address}
+    end
+  end
+
+  defp set_address(onvif_device, token, address, settings) do
+    {:ok, config} =
+      NetworkInterfaceSetConfiguration.new(%{
+        ipv4: %{
+          enabled: true,
+          dhcp: false,
+          manual: [%{address: address, prefix_length: NetworkSettings.prefix_length(settings)}]
+        }
+      })
+
+    case ExOnvif.Devices.set_network_interfaces(onvif_device, token, config) do
+      {:ok, false} -> :ok
+      {:ok, true} -> reboot(onvif_device)
+      # the camera may switch before answering
+      {:error, %{status: nil}} -> :ok
+      error -> error
+    end
+  end
+
+  defp reboot(onvif_device) do
+    case ExOnvif.Devices.system_reboot(onvif_device) do
+      {:ok, _message} -> :ok
+      {:error, %{status: nil}} -> :ok
+      error -> error
+    end
+  end
+
+  defp wait_for_address(onvif_device, address, opts) do
+    url = onvif_device.address |> URI.parse() |> Map.put(:host, address) |> URI.to_string()
+
+    opts =
+      opts
+      |> Keyword.put_new(:poll_interval, @address_poll_interval)
+      |> Keyword.put_new(:timeout, @address_change_timeout)
+
+    poll(opts, {:unreachable, address}, fn ->
+      case ExOnvif.Device.new(url, onvif_device.username, onvif_device.password) do
+        {:ok, device} -> {:ok, device}
+        {:error, _reason} -> nil
+      end
+    end)
+  end
+
+  defp host(onvif_device), do: URI.parse(onvif_device.address).host
 
   defp put_streams_error(auto_config, reason) do
     %{
