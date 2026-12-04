@@ -309,7 +309,8 @@ defmodule ExNVR.Devices.OnvifTest do
     test "upgrade_firmware/4 uploads and waits for the new version", %{device: device} do
       expect(Firmware, :download, fn @firmware -> {:ok, "/tmp/fw"} end)
 
-      expect(Milesight, :upgrade_firmware, fn "http://camera", "/tmp/fw", _opts ->
+      expect(Milesight, :upgrade_firmware, fn "http://camera", "/tmp/fw", opts ->
+        assert opts[:filename] == "52"
         {:error, %Req.TransportError{reason: :closed}}
       end)
 

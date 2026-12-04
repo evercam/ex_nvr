@@ -10,9 +10,6 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
   @lan_address "192.168.8.1"
   @nvr_host 100
   @camera_subnets ["192.168.5.1/24", "192.168.1.1/24", "192.168.0.1/24"]
-  @reload_delay to_timeout(second: 20)
-  @gateway_timeout to_timeout(minute: 1)
-  @gateway_poll_interval to_timeout(second: 2)
   @exec_command ~c"f=/tmp/ex_nvr_router.sh; cat > $f && sh $f; s=$?; rm -f $f; exit $s"
   # detached, the router reboots once flashed
   @upgrade_script "(sleep 5; /etc/init.d/dfota start; rut_fota -f -s -k) </dev/null >/dev/null 2>&1 &"
@@ -32,8 +29,8 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
     with {:ok, info} <- RUT.system_information(),
          info <- %{serial_number: info.serial, model: info.model},
          {:ok, new_config} <- RemoteConnection.push_and_wait("router-info", info),
-         {:ok, output} <- do_configure(curr_passwd, new_config),
-         :ok <- wait_for_new_lan(new_config["lan_address"] || @lan_address) do
+         # the NVR keeps its old address, still served as a camera subnet, until its next lease
+         {:ok, output} <- do_configure(curr_passwd, new_config) do
       SystemSettings.update!(%{
         "router" => %{"password" => new_config["password"], "username" => @router_username}
       })
@@ -200,34 +197,4 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
   end
 
   defp ntoa(<<a, b, c, d>>), do: {a, b, c, d} |> :inet.ntoa() |> to_string()
-
-  # the router keeps the old lease valid only if its old subnet is a camera subnet, renew to be safe
-  defp wait_for_new_lan(lan_address) do
-    Process.sleep(@reload_delay)
-
-    Enum.reduce_while(1..2, {:error, :gateway_not_updated}, fn _attempt, error ->
-      renew_lease()
-      if wait_for_gateway(lan_address, @gateway_timeout), do: {:halt, :ok}, else: {:cont, error}
-    end)
-  end
-
-  defp renew_lease do
-    Logger.info("[RemoteConfigurer] Renewing eth0 DHCP lease after router LAN change")
-    config = VintageNet.get_configuration("eth0")
-    VintageNet.deconfigure("eth0", persist: false)
-    VintageNet.configure("eth0", config, persist: false)
-  end
-
-  defp wait_for_gateway(_lan_address, timeout) when timeout <= 0, do: false
-
-  defp wait_for_gateway(lan_address, timeout) do
-    case Utils.get_default_gateway() do
-      {:ok, ^lan_address} ->
-        true
-
-      _other ->
-        Process.sleep(@gateway_poll_interval)
-        wait_for_gateway(lan_address, timeout - @gateway_poll_interval)
-    end
-  end
 end

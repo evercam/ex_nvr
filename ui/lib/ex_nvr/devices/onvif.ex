@@ -175,7 +175,12 @@ defmodule ExNVR.Devices.Onvif do
       with _notified <- notify.(:downloading),
            {:ok, path} <- Firmware.download(firmware),
            _notified <- notify.(:uploading),
-           :ok <- upload_firmware(onvif_device.address, path, camera_opts) do
+           :ok <-
+             upload_firmware(
+               onvif_device.address,
+               path,
+               [filename: firmware_filename(firmware, path)] ++ camera_opts
+             ) do
         notify.(:rebooting)
         wait_for_firmware(onvif_device.address, firmware.version, camera_opts, opts)
       end
@@ -185,6 +190,11 @@ defmodule ExNVR.Devices.Onvif do
 
     notify.(result)
     result
+  end
+
+  # the file is stored by checksum, Milesight rejects it unless sent with the published name
+  defp firmware_filename(firmware, path) do
+    Path.basename(URI.parse(firmware.url).path || path)
   end
 
   # the camera may drop the connection once it got the file
