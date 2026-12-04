@@ -5,7 +5,7 @@ defmodule ExNVR.Repo.Migrations.UpdateUserFields do
     alter table(:users) do
       add :first_name, :string
       add :last_name, :string
-      add :username, :string, collate: :nocase
+      add :username, :string, collation: :nocase
       add :language, :string
     end
 
