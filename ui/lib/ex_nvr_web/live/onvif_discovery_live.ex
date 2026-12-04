@@ -375,9 +375,26 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
         |> upgrade_firmware(opts)
 
       firmware_result ->
-        auto_config = Devices.Onvif.auto_configure(device, opts)
-        finish_auto_configure(socket, %{auto_config | firmware: firmware_result})
+        socket
+        |> assign(
+          auto_config_result: %AutoConfig{firmware: firmware_result},
+          auto_config_pending: steps
+        )
+        |> start_auto_configure(opts)
     end
+  end
+
+  # the network step waits minutes for the camera, longer than the client waits for an event reply
+  defp start_auto_configure(socket, opts) do
+    %{selected_device: %{id: id, device: device}} = socket.assigns
+    pid = self()
+
+    {:ok, _pid} =
+      Task.Supervisor.start_child(ExNVR.TaskSupervisor, fn ->
+        send(pid, {:auto_config_done, id, Devices.Onvif.auto_configure(device, opts)})
+      end)
+
+    socket
   end
 
   defp check_firmware(device, steps) do
@@ -495,9 +512,12 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
     for {step, label} <- @auto_config_steps, config_step(step) in steps do
       result = Map.get(auto_config, step)
       pending? = is_nil(result) and config_step(step) in pending
-      {step, label, if(pending?, do: :pending, else: result)}
+      {step, label, if(pending?, do: pending_status(auto_config), else: result)}
     end
   end
+
+  defp pending_status(%AutoConfig{firmware: {:upgrade, _from, _firmware}}), do: :pending
+  defp pending_status(_auto_config), do: :running
 
   # the selectable step a result belongs to
   defp config_step(step) when step in [:main_stream, :sub_stream, :third_stream], do: :streams

@@ -56,9 +56,19 @@ defmodule ExNVR.Nerves.RUT.Auth do
   end
 
   @impl true
+  # the router credentials or address may have changed, e.g. by the remote configurer
   def handle_info({:system_settings, :update}, state) do
     router = SystemSettings.get_settings().router
-    {:noreply, %{state | username: router.username, password: router.password}}
+    if state.refresh_timer, do: :timer.cancel(state.refresh_timer)
+
+    {:noreply,
+     %{
+       state
+       | username: router.username,
+         password: router.password,
+         client: nil,
+         refresh_timer: nil
+     }}
   end
 
   @impl true

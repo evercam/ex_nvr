@@ -120,6 +120,13 @@ defmodule ExNVR.Nerves.RUT do
     end
   end
 
+  def latest_firmware do
+    do_request(nil, "/firmware/device/updates/status", fn
+      %{"device" => %{"version" => version}} -> version
+      _other -> nil
+    end)
+  end
+
   def upgrade_firmware(keep_settings \\ true) do
     with {:ok, client} <- Auth.get_client() do
       body = %{keep_settings: if(keep_settings, do: "1", else: "0")}

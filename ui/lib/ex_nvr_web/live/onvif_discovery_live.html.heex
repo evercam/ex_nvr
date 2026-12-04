@@ -474,6 +474,12 @@
           <.icon name="hero-clock" class="w-5 h-5" />Waiting for firmware
         </span>
         <span
+          :if={result == :running}
+          class="flex items-center gap-1 text-blue-600 dark:text-blue-400"
+        >
+          <.icon name="hero-arrow-path" class="w-5 h-5 animate-spin" />Configuring...
+        </span>
+        <span
           :if={is_nil(result)}
           class="flex items-center gap-1 text-gray-500 dark:text-gray-400"
         >

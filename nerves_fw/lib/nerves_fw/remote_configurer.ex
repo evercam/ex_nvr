@@ -82,9 +82,9 @@ defmodule ExNVR.Nerves.RemoteConfigurer do
         {:ok, params} ->
           Logger.info("Received configuration from remote server, applying...")
 
-          params
-          |> do_configure()
-          |> finalize_config(params["serial"])
+          steps = do_configure(params)
+          finalize_config(steps, params["serial"])
+          maybe_upgrade_router(steps)
 
           {:stop, :normal, state}
 
@@ -116,6 +116,15 @@ defmodule ExNVR.Nerves.RemoteConfigurer do
   defp configure_gateway(config) do
     if Application.target() != :recomputer_r22 do
       Router.configure(config["gateway_config"])
+    end
+  end
+
+  # after the configuration is saved, the router reboot may cut the NVR power
+  defp maybe_upgrade_router(steps) do
+    if Enum.any?(steps, &match?(%Step{name: :configure_router, status: :ok}, &1)) do
+      with {:error, reason} <- Router.upgrade_firmware() do
+        Logger.error("[RemoteConfigurer] Router firmware upgrade failed: #{inspect(reason)}")
+      end
     end
   end
 

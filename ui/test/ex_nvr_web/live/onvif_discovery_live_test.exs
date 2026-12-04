@@ -423,7 +423,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
       refute has_element?(lv, "#auto-config-form select")
 
       lv |> element("#auto-config-button") |> render_click()
-      assert has_element?(lv, "#auto-config-main_stream", "Success")
+      assert eventually(fn -> has_element?(lv, "#auto-config-main_stream", "Success") end)
       assert has_element?(lv, "#auto-config-date_time", "Skipped")
     end
 
@@ -438,7 +438,11 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
         media_ver20_service_path: "/onvif/Media2"
       }
 
+      test_pid = self()
+
       expect(ExNVR.Devices.Onvif, :auto_configure, fn _device, opts ->
+        send(test_pid, {:configuring, self()})
+        assert_receive :continue, 1_000
         assert opts[:steps] == [:network]
 
         assert opts[:network] == %NetworkSettings{}
@@ -489,7 +493,12 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
 
       lv |> element("#auto-config-button") |> render_click()
 
-      assert has_element?(lv, "#auto-config-network", "Success")
+      # runs in background, the page stays responsive
+      assert_receive {:configuring, task}
+      assert has_element?(lv, "#auto-config-network", "Configuring...")
+      send(task, :continue)
+
+      assert eventually(fn -> has_element?(lv, "#auto-config-network", "Success") end)
       assert has_element?(lv, "#auto-config-network", "192.168.1.200 → 10.0.0.20")
 
       render_click(lv, "close-auto-config-result")
@@ -643,7 +652,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
       |> element("#auto-config-form")
       |> render_submit(%{auto_config: %{timezone: "Asia/Kolkata"}})
 
-      assert has_element?(lv, "#auto-config-main_stream", "Success")
+      assert eventually(fn -> has_element?(lv, "#auto-config-main_stream", "Success") end)
       assert has_element?(lv, "#auto-config-date_time", "Success")
       assert has_element?(lv, "#auto-config-sub_stream", "Failed")
       assert has_element?(lv, "#auto-config-sub_stream details pre", "boom")

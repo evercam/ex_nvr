@@ -13,6 +13,9 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
   @reload_delay to_timeout(second: 20)
   @gateway_timeout to_timeout(minute: 1)
   @gateway_poll_interval to_timeout(second: 2)
+  @exec_command ~c"f=/tmp/ex_nvr_router.sh; cat > $f && sh $f; s=$?; rm -f $f; exit $s"
+  # detached, the router reboots once flashed
+  @upgrade_script "(sleep 5; /etc/init.d/dfota start; rut_fota -f -s -k) </dev/null >/dev/null 2>&1 &"
 
   @spec configure(map()) :: Step.t()
   def configure(%{"default_password" => passwd}) do
@@ -57,7 +60,47 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
     %Step{name: :configure_router, status: :error, reason: "no default password provided"}
   end
 
+  @doc """
+  Upgrade the router firmware when Teltonika has a newer one.
+
+  The router reboots once flashed and may cut the NVR power through its relay,
+  run it once the configuration is completed.
+  """
+  @spec upgrade_firmware() :: :ok | {:error, term()}
+  def upgrade_firmware do
+    with {:ok, info} <- RUT.system_information(),
+         {:ok, latest} <- RUT.latest_firmware() do
+      do_upgrade_firmware(info.fw_version, latest)
+    end
+  end
+
+  defp do_upgrade_firmware(current, latest) when latest in [nil, ""] or latest == current do
+    Logger.info("[RemoteConfigurer] Router firmware #{current} is up to date")
+    :ok
+  end
+
+  defp do_upgrade_firmware(current, latest) do
+    Logger.info("[RemoteConfigurer] Upgrade router firmware #{current} -> #{latest}")
+
+    with {:ok, _output} <-
+           ssh_exec(SystemSettings.get_settings().router.password, @upgrade_script) do
+      :ok
+    end
+  end
+
   defp do_configure(password, new_config) do
+    params = assigns_from_config(new_config, VintageNet.get(["interface", "eth0", "mac_address"]))
+
+    script =
+      :code.priv_dir(:ex_nvr_fw)
+      |> Path.join("router/config.eex")
+      |> EEx.eval_file(assigns: params)
+
+    Logger.info("[RemoteConfigurer] Executing router configuration script")
+    ssh_exec(password, script)
+  end
+
+  defp ssh_exec(password, script) do
     {:ok, ip_addr} = Utils.get_default_gateway()
 
     ssh_params = [
@@ -71,20 +114,18 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
 
     with {:ok, ref} <- :ssh.connect(String.to_charlist(ip_addr), 22, ssh_params),
          {:ok, channel} <- :ssh_connection.session_channel(ref, 5000) do
-      params =
-        assigns_from_config(new_config, VintageNet.get(["interface", "eth0", "mac_address"]))
-
-      cmd_path = Path.join(:code.priv_dir(:ex_nvr_fw), "router/config.eex")
-
-      Logger.info("[RemoteConfigurer] Executing router configuration script")
-      do_exec(ref, channel, EEx.eval_file(cmd_path, assigns: params))
+      do_exec(ref, channel, script)
     end
   end
 
-  defp do_exec(ref, channel, cmds) do
-    case :ssh_connection.exec(ref, channel, cmds, :infinity) do
+  # dropbear closes the connection on commands over 9000 bytes, the script goes through stdin
+  defp do_exec(ref, channel, script) do
+    case :ssh_connection.exec(ref, channel, @exec_command, :infinity) do
       :success ->
-        check_output(ref, channel)
+        with :ok <- :ssh_connection.send(ref, channel, script),
+             :ok <- :ssh_connection.send_eof(ref, channel) do
+          check_output(ref, channel)
+        end
 
       :failure ->
         {:error, :exec_failed}
