@@ -63,9 +63,36 @@ defmodule ExNVR.Nerves.RemoteConfigurer.RouterTest do
     assert script =~ ~s("zoneName": "UTC", "gps_sync": "0")
     assert script =~ "[ -x /etc/init.d/vuci ] && /etc/init.d/vuci reload"
 
+    # upgraded after the configuration is completed
+    refute script =~ "fota"
+
     # the network reload is detached and last, it drops the SSH session
     last_line = script |> String.trim() |> String.split("\n") |> List.last()
     assert last_line =~ ~r/^\(sleep 5; \/etc\/init.d\/network reload;.*\) .*&$/
+  end
+
+  describe "upgrade_firmware/0" do
+    setup do
+      Mimic.copy(ExNVR.Nerves.RUT)
+
+      Mimic.stub(ExNVR.Nerves.RUT, :system_information, fn ->
+        {:ok, %{fw_version: "RUTX_R_00.07.11.3"}}
+      end)
+
+      :ok
+    end
+
+    test "skips an up to date firmware" do
+      for latest <- ["RUTX_R_00.07.11.3", nil, ""] do
+        Mimic.expect(ExNVR.Nerves.RUT, :latest_firmware, fn -> {:ok, latest} end)
+        assert :ok = Router.upgrade_firmware()
+      end
+    end
+
+    test "returns errors" do
+      Mimic.expect(ExNVR.Nerves.RUT, :latest_firmware, fn -> {:error, :timeout} end)
+      assert {:error, :timeout} = Router.upgrade_firmware()
+    end
   end
 
   defp render(nvr_mac) do

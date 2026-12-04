@@ -34,30 +34,39 @@ defmodule ExNVR.HTTP do
   @spec upload(binary(), String.t(), Path.t(), Keyword.t()) ::
           {:ok, Req.Response.t()} | {:error, term()}
   def upload(url, field, path, opts \\ []) do
-    multipart =
-      Multipart.add_part(
-        Multipart.new(),
-        Multipart.Part.file_field(path, field, [], filename: Path.basename(path))
-      )
+    boundary =
+      "----ExNVRFormBoundary" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    filename = Keyword.get(opts, :filename, Path.basename(path))
+
+    # laid out as browsers do, Milesight rejects the form built by the Multipart library
+    head =
+      "--#{boundary}\r\n" <>
+        ~s(Content-Disposition: form-data; name="#{field}"; filename="#{filename}"\r\n) <>
+        "Content-Type: application/octet-stream\r\n\r\n"
+
+    tail = "\r\n--#{boundary}--\r\n"
 
     # content length is set explicitly, cameras may not support chunked uploads
     headers = [
-      {"content-length", to_string(Multipart.content_length(multipart))},
-      {"content-type", Multipart.content_type(multipart, "multipart/form-data")}
+      {"content-length", to_string(byte_size(head) + File.stat!(path).size + byte_size(tail))},
+      {"content-type", "multipart/form-data; boundary=#{boundary}"}
     ]
 
     with {:ok, auth_headers} <- upload_auth_headers(url, opts) do
       Req.post(url,
         headers: auth_headers ++ headers,
-        body: Multipart.body_stream(multipart),
+        body: Stream.concat([[head], File.stream!(path, 65_536), [tail]]),
         receive_timeout: Keyword.get(opts, :timeout, to_timeout(minute: 10)),
-        retry: false
+        retry: false,
+        decode_body: false
       )
     end
   end
 
   defp upload_auth_headers(url, opts) do
-    case Req.get(url, retry: false) do
+    # cameras label replies as JSON that are not, e.g. Milesight `{errcode:-1}`
+    case Req.get(url, retry: false, decode_body: false) do
       {:ok, %Req.Response{status: 401} = response} ->
         digest_challenge =
           response

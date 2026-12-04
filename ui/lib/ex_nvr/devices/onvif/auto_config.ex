@@ -16,7 +16,8 @@ defmodule ExNVR.Devices.Onvif.AutoConfig do
           sd_card: result(),
           sd_recording: result(),
           # the upgrade itself runs in background, see `ExNVR.Devices.Onvif.upgrade_firmware/3`
-          firmware: result() | {:upgrade, current_version :: String.t(), Firmware.t()}
+          firmware: result() | {:upgrade, current_version :: String.t(), Firmware.t()},
+          network: {:ok, ExNVR.Devices.Onvif.address_change()} | {:error, term()} | nil
         }
 
   defstruct [
@@ -28,6 +29,7 @@ defmodule ExNVR.Devices.Onvif.AutoConfig do
     :osd,
     :sd_card,
     :sd_recording,
-    :firmware
+    :firmware,
+    :network
   ]
 end

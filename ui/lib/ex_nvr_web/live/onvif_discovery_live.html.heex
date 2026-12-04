@@ -1,0 +1,528 @@
+<div class="w-full flex items-center flex-col space-y-5 bg-gray-50 dark:bg-gray-900 min-h-screen pb-10">
+  <div class="w-full flex items-center flex-col bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
+    <div class="w-3/4 flex justify-between items-center ">
+      <div>
+        <h1 class="text-2xl font-bold dark:text-white">Onvif Camera Manager</h1>
+        <p class="text-sm text-gray-500 dark:text-gray-400">
+          Discover and manage network cameras
+        </p>
+      </div>
+
+      <.simple_form
+        id="discover_settings_form"
+        for={@discover_form}
+        phx-change="discover-settings"
+      >
+        <div class="border flex flex-col dark:text-white p-5 m-5 space-y-4 rounded-lg border-gray-200 dark:border-gray-700 dark:bg-gray-900">
+          <span class="font-bold"><.icon name="hero-cog-6-tooth" /> Network Settings</span>
+          <div class="flex items-center gap-2">
+            <.input
+              field={@discover_form[:ip_address]}
+              type="select"
+              name="ip_address"
+              options={ip_addresses()}
+              prompt="Choose IP address to use"
+              label="IP Address"
+            />
+            <.input
+              field={@discover_form[:timeout]}
+              type="number"
+              name="timeout"
+              min="1"
+              label="Timeout"
+            />
+          </div>
+        </div>
+      </.simple_form>
+    </div>
+  </div>
+
+  <!-- Device Discovery Section -->
+  <div class="w-3/4 flex justify-between items-center bg-white dark:bg-gray-800 p-5 border border-gray-200 rounded-lg dark:border-gray-700 dark:text-white mr-5">
+    <div class="flex items-center space-x-2">
+      <.icon name="network" class="row-span-2 h-6 w-6" />
+      <div class="flex flex-col">
+        <span class="text-xl font-bold">Device Discovery</span>
+        <span class="text-sm text-gray-500 dark:text-gray-400">
+          Scanning: {@discover_settings.ip_address} • Timeout {@discover_settings.timeout}s
+        </span>
+      </div>
+    </div>
+
+    <.button phx-click="discover" phx-disable-with="Scanning...">
+      <.icon name="hero-magnifying-glass-solid" class="w-4 h-4" /> Scan Network
+    </.button>
+  </div>
+
+  <!-- Device List Section -->
+  <div class="w-3/4 flex flex-col space-y-5 bg-white dark:bg-gray-800 p-5 border border-gray-200 rounded-lg dark:border-gray-700 dark:text-white mr-5">
+    <span class="text-md font-bold">
+      <.icon name="hero-wifi" class="w-5 h-5 mr-1" /> Found {length(@devices)} Device(s)
+    </span>
+    <div :for={device <- @devices} id={device.id} class="flex flex-col space-y-2">
+      <div class="flex justify-between border border-gray-200 rounded-lg dark:border-gray-600 p-5">
+        <div class="flex items-center">
+          <div class="rounded-lg bg-gray-100 dark:bg-gray-700 p-2 mr-2">
+            <.icon name="hero-camera" class="w-6 h-6" />
+          </div>
+          <div class="flex flex-col">
+            <span class="text-md font-bold">{device.name}</span>
+            <div class="text-sm text-gray-500 dark:text-gray-400">
+              <span class="mr-3">{device.probe.device_ip}</span>
+            </div>
+          </div>
+        </div>
+        <.button
+          :if={is_nil(device.device)}
+          class="bg-white !text-gray-800 hover:bg-gray-50 dark:!text-white dark:bg-gray-700 dark:hover:bg-gray-600 border border-gray-200 dark:border-gray-600"
+          phx-click="open-authentication"
+          phx-value-id={device.id}
+        >
+          <.icon name="hero-lock-closed" class="w-4 h-4" />Authenticate
+        </.button>
+        <.button :if={not is_nil(device.device)} phx-click="show-details" phx-value-id={device.id}>
+          <.icon name="hero-check-circle" class="w-4 h-4" />View Details
+        </.button>
+      </div>
+    </div>
+  </div>
+
+  <.separator :if={@selected_device} class="w-3/4 mr-5" />
+
+  <!-- Device Details Section -->
+  <div :if={@selected_device} class="w-3/4 flex flex-col space-y-2 mr-5">
+    <div class="flex justify-between items-center border border-gray-200 rounded-lg bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white p-5">
+      <div class="flex items-center">
+        <div class="rounded-lg bg-gray-100 dark:bg-gray-700 p-2 mr-2">
+          <.icon name="hero-camera" class="w-7 h-7" />
+        </div>
+        <div class="flex flex-col">
+          <span class="text-lg font-bold">{@selected_device.name}</span>
+          <div class="text-sm text-gray-500 dark:text-gray-400">
+            <span class="mr-3">{@selected_device.probe.device_ip}</span>
+            <span class="mr-3">{@selected_device.device.manufacturer}</span>
+          </div>
+        </div>
+      </div>
+      <div class="flex items-center">
+        <div class="relative inline-flex mr-2">
+          <.button
+            id="auto-config-button"
+            class="rounded-r-none bg-white !text-gray-800 hover:bg-gray-50 dark:!text-white dark:bg-gray-700 dark:hover:bg-gray-600 border border-gray-200 dark:border-gray-600 disabled:opacity-50"
+            phx-click={auto_config_click(@auto_config_steps)}
+            phx-disable-with="Configuring..."
+            disabled={@auto_config_steps == []}
+          >
+            <.icon name="hero-wrench" class="w-4 h-4" />Auto Configure
+          </.button>
+          <.button
+            id="auto-config-steps-toggle"
+            type="button"
+            class="rounded-l-none px-2 bg-white !text-gray-800 hover:bg-gray-50 dark:!text-white dark:bg-gray-700 dark:hover:bg-gray-600 border border-l-0 border-gray-200 dark:border-gray-600"
+            phx-click={JS.toggle(to: "#auto-config-steps")}
+          >
+            <.icon name="hero-chevron-down" class="w-4 h-4" />
+          </.button>
+          <form
+            id="auto-config-steps"
+            phx-change="select-auto-config-steps"
+            phx-click-away={JS.hide(to: "#auto-config-steps")}
+            class="hidden absolute right-0 top-full mt-1 z-20 w-56 rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 dark:text-white shadow-lg p-2"
+          >
+            <input type="hidden" name="steps[]" value="" />
+            <label
+              :for={{step, label} <- step_options(@selected_device.device)}
+              class="flex items-center gap-2 p-1 text-sm rounded hover:bg-gray-50 dark:hover:bg-gray-600 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                name="steps[]"
+                value={step}
+                checked={step in @auto_config_steps}
+                class="rounded text-blue-600 border-gray-300 bg-gray-50 focus:ring-3 focus:ring-blue-300 dark:bg-gray-600 dark:border-gray-500 dark:text-blue-500 dark:ring-offset-gray-700"
+              />
+              {label}
+            </label>
+          </form>
+        </div>
+        <.button phx-click="add-device">
+          <.icon name="hero-plus" class="w-4 h-4" />Add to NVR
+        </.button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-4 content-center rounded-lg bg-white dark:bg-gray-800 dark:text-white p-1 border border-gray-200 dark:border-gray-700">
+      <div class={["flex justify-center", selected_tab("system", @selected_device.tab)]}>
+        <span
+          class="text-sm font-bold p-1 hover:cursor-pointer"
+          phx-click="switch-tab"
+          phx-value-tab="system"
+        >
+          <.icon name="hero-information-circle" class="w-5 h-5 mr-1" />System
+        </span>
+      </div>
+      <div class={["flex justify-center", selected_tab("network", @selected_device.tab)]}>
+        <span
+          class="text-sm font-bold p-1 hover:cursor-pointer"
+          phx-click="switch-tab"
+          phx-value-tab="network"
+        >
+          <.icon name="network" class="w-4 h-4 mr-1 text-black dark:text-white inline" />Network
+        </span>
+      </div>
+      <div class={["flex justify-center", selected_tab("datetime", @selected_device.tab)]}>
+        <span
+          class="text-sm font-bold p-1 hover:cursor-pointer"
+          phx-click="switch-tab"
+          phx-value-tab="datetime"
+        >
+          <.icon name="hero-clock" class="w-4 h-4 mr-1" />Date & Time
+        </span>
+      </div>
+      <div class={["flex justify-center", selected_tab("streams", @selected_device.tab)]}>
+        <span
+          class="text-sm font-bold p-1 hover:cursor-pointer"
+          phx-click="switch-tab"
+          phx-value-tab="streams"
+        >
+          <.icon name="hero-tv" class="w-4 h-4 mr-1" />Streams
+        </span>
+      </div>
+    </div>
+
+    <div
+      :if={@selected_device.tab == "system"}
+      class="w-1/2 flex flex-col border border-gray-200 rounded-lg bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+    >
+      <h2 class="text-lg font-bold p-3">Hardware Information</h2>
+      <div class="space-y-2 p-5 pt-0 text-sm">
+        <div class="flex justify-between">
+          <span class="text-gray-500 dark:text-gray-400">Manufacturer:</span>
+          <span class="font-mono">{@selected_device.device.manufacturer}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500 dark:text-gray-400">Model:</span>
+          <span class="font-mono">{@selected_device.device.model}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500 dark:text-gray-400">Firmware:</span>
+          <span class="font-mono">{@selected_device.device.firmware_version}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500 dark:text-gray-400">Hardware ID:</span>
+          <span class="font-mono">{@selected_device.device.hardware_id}</span>
+        </div>
+      </div>
+    </div>
+
+    <div
+      :if={@selected_device.tab == "network"}
+      class="flex flex-col border border-gray-200 rounded-lg bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+    >
+      <h2 class="text-lg font-bold p-3">Network Configuration</h2>
+      <div class="space-y-2 p-5 pt-0 text-sm">
+        <div class="grid grid-cols-2 gap-x-6 gap-y-2">
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">Name:</span>
+            <span class="font-mono">{@selected_device.network_interface.name}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">IP Address:</span>
+            <span class="font-mono">{@selected_device.network_interface.ipv4.address}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">MAC Address:</span>
+            <span class="font-mono">{@selected_device.network_interface.hw_address}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">DHCP:</span>
+            <.tag>{format_dhcp(@selected_device.network_interface.ipv4.dhcp)}</.tag>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      :if={@selected_device.tab == "datetime"}
+      class="flex flex-col border border-gray-200 rounded-lg bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+    >
+      <h2 class="text-lg font-bold p-3">Date & Time Settings</h2>
+      <div class="space-y-2 p-5 pt-0 text-sm">
+        <div class="grid grid-cols-2 gap-x-6 gap-y-2">
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">Timezone:</span>
+            <span class="font-mono">{@selected_device.device.system_date_time.time_zone.tz}</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">NTP Enabled</span>
+            <.tag>{yes_no(@selected_device.ntp)}</.tag>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">Dayligth Saving</span>
+            <.tag>
+              {yes_no(@selected_device.device.system_date_time.daylight_savings)}
+            </.tag>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-500 dark:text-gray-400">NTP Server</span>
+            <span class="font-mono">
+              {@selected_device.ntp && @selected_device.ntp.server}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      :if={@selected_device.tab == "streams"}
+      class="flex flex-col border border-gray-200 rounded-lg bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+    >
+      <h2 class="text-lg font-bold p-3">Stream Selection</h2>
+      <div class="space-y-2 p-5 pt-0 text-sm">
+        <.simple_form
+          id="stream_selection_form"
+          for={@selected_device.streams_form}
+          phx-change="update-selected-stream"
+        >
+          <div class="grid grid-cols-3 gap-x-5">
+            <.input
+              field={@selected_device.streams_form[:main_stream]}
+              type="select"
+              name="main_stream"
+              options={stream_options(@selected_device.stream_profiles)}
+              label="Main Stream"
+            />
+
+            <.input
+              field={@selected_device.streams_form[:sub_stream]}
+              type="select"
+              name="sub_stream"
+              options={stream_options(@selected_device.stream_profiles)}
+              label="Sub Stream"
+              prompt=""
+            />
+
+            <.input
+              field={@selected_device.streams_form[:third_stream]}
+              type="select"
+              name="third_stream"
+              options={stream_options(@selected_device.stream_profiles)}
+              label="Third Stream"
+              prompt=""
+            />
+          </div>
+        </.simple_form>
+      </div>
+    </div>
+    <div :if={@selected_device.tab == "streams"} class="grid grid-cols-2 gap-x-5">
+      <ExNVRWeb.Onvif.StreamProfile.profile
+        :for={
+          {profile, idx} <-
+            @selected_device.selected_profiles
+            |> Enum.reject(&is_nil/1)
+            |> Enum.with_index()
+        }
+        id={"#{profile.id}-#{idx}"}
+        profile={profile}
+      />
+    </div>
+  </div>
+</div>
+
+<.modal2 id="camera-authentication">
+  <:header>Sign in</:header>
+  <.simple_form
+    id="auth-form"
+    phx-submit="authenticate-device"
+    phx-value-id={@auth_device_id}
+    for={@auth_form}
+    class="space-y-4"
+  >
+    <.input
+      field={@auth_form[:username]}
+      name="username"
+      id="username"
+      placeholder="admin"
+      label="Your username"
+      required
+    />
+    <.input
+      field={@auth_form[:password]}
+      type="password"
+      name="password"
+      id="password"
+      placeholder="••••••••"
+      label="Your password"
+      required
+    />
+    <div class="flex items-center space-x-5">
+      <.button
+        type="button"
+        class="w-full bg-white !text-gray-800 dark:!text-white dark:bg-gray-800 border dark:border-gray-600"
+        phx-click={hide_modal2("camera-authentication")}
+      >
+        Cancel
+      </.button>
+      <.button class="w-full" type="submit" phx-disable-with="Authenticating...">Connect</.button>
+    </div>
+  </.simple_form>
+</.modal2>
+
+<.modal2 id="camera-activation">
+  <:header>Activate camera</:header>
+  <.simple_form
+    id="activation-form"
+    phx-submit="activate-device"
+    phx-value-id={@auth_device_id}
+    for={@activation_form}
+    class="space-y-4"
+  >
+    <p class="text-sm text-gray-500 dark:text-gray-400">
+      Set the admin password: 8 to 64 characters with at least a letter and a digit
+    </p>
+    <.input
+      field={@activation_form[:password]}
+      type="password"
+      name="password"
+      id="activation-password"
+      placeholder="••••••••"
+      label="Password"
+      required
+    />
+    <.input
+      field={@activation_form[:password_confirmation]}
+      type="password"
+      name="password_confirmation"
+      id="activation-password-confirmation"
+      placeholder="••••••••"
+      label="Confirm password"
+      required
+    />
+    <div class="flex items-center space-x-5">
+      <.button
+        type="button"
+        class="w-full bg-white !text-gray-800 dark:!text-white dark:bg-gray-800 border dark:border-gray-600"
+        phx-click={hide_modal2("camera-activation")}
+      >
+        Cancel
+      </.button>
+      <.button class="w-full" type="submit" phx-disable-with="Activating...">Activate</.button>
+    </div>
+  </.simple_form>
+</.modal2>
+
+<.modal2 id="auto-config-settings">
+  <:header>Auto configure</:header>
+  <.simple_form
+    id="auto-config-form"
+    for={@auto_config_form}
+    phx-change="validate-auto-config"
+    phx-submit="auto-configure"
+    class="space-y-4"
+  >
+    <.input
+      :if={needs_timezone?(@auto_config_steps)}
+      field={@auto_config_form[:timezone]}
+      type="select"
+      options={Tzdata.zone_list()}
+      label="Timezone"
+    />
+    <div class="flex items-center space-x-5">
+      <.button
+        type="button"
+        class="w-full bg-white !text-gray-800 dark:!text-white dark:bg-gray-800 border dark:border-gray-600"
+        phx-click={hide_modal2("auto-config-settings")}
+      >
+        Cancel
+      </.button>
+      <.button class="w-full" type="submit" phx-disable-with="Configuring...">Run</.button>
+    </div>
+  </.simple_form>
+</.modal2>
+
+<.modal2
+  :if={@auto_config_result}
+  id="auto-config-result"
+  show
+  on_cancel={JS.push("close-auto-config-result")}
+>
+  <:header>Auto configuration</:header>
+  <ul class="space-y-3 dark:text-white">
+    <li
+      :for={
+        {step, label, result} <-
+          auto_config_rows(
+            @auto_config_result,
+            @selected_device.device,
+            @auto_config_pending
+          )
+      }
+      id={"auto-config-#{step}"}
+    >
+      <div class="flex justify-between items-center">
+        <span class="font-medium">{label}</span>
+        <span
+          :if={result == :ok or match?({:ok, _change}, result)}
+          class="flex items-center gap-1 text-green-600 dark:text-green-400"
+        >
+          <.icon name="hero-check-circle" class="w-5 h-5" />Success
+        </span>
+        <span
+          :if={result == :pending}
+          class="flex items-center gap-1 text-gray-500 dark:text-gray-400"
+        >
+          <.icon name="hero-clock" class="w-5 h-5" />Waiting for firmware
+        </span>
+        <span
+          :if={result == :running}
+          class="flex items-center gap-1 text-blue-600 dark:text-blue-400"
+        >
+          <.icon name="hero-arrow-path" class="w-5 h-5 animate-spin" />Configuring...
+        </span>
+        <span
+          :if={is_nil(result)}
+          class="flex items-center gap-1 text-gray-500 dark:text-gray-400"
+        >
+          <.icon name="hero-minus-circle" class="w-5 h-5" />Skipped
+        </span>
+        <span
+          :if={match?({:error, _reason}, result)}
+          class="flex items-center gap-1 text-red-600 dark:text-red-400"
+        >
+          <.icon name="hero-x-circle" class="w-5 h-5" />Failed
+        </span>
+        <span
+          :if={match?({:upgrade, _from, _firmware}, result)}
+          class="flex items-center gap-1 text-blue-600 dark:text-blue-400"
+        >
+          <.icon name="hero-arrow-path" class="w-5 h-5 animate-spin" />{firmware_progress_label(
+            @firmware_progress
+          )}
+        </span>
+      </div>
+      <p
+        :if={match?({:upgrade, _from, _firmware}, result)}
+        class="mt-1 text-sm text-gray-500 dark:text-gray-400"
+      >
+        {firmware_versions(result)}
+      </p>
+      <p
+        :if={match?({:ok, %{from: _from, to: _to}}, result)}
+        class="mt-1 text-sm text-gray-500 dark:text-gray-400"
+      >
+        {address_change(result)}
+      </p>
+      <details :if={match?({:error, _reason}, result)} class="mt-1 text-sm">
+        <summary class="cursor-pointer text-gray-500 dark:text-gray-400">Show error</summary>
+        <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs bg-gray-50 dark:bg-gray-900 rounded p-2">{format_error(result)}</pre>
+      </details>
+    </li>
+  </ul>
+  <.button
+    type="button"
+    class="w-full mt-5"
+    phx-click={JS.exec("data-cancel", to: "#auto-config-result")}
+  >
+    Close
+  </.button>
+</.modal2>

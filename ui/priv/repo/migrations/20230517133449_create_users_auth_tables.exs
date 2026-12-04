@@ -4,7 +4,7 @@ defmodule ExNVR.Repo.Migrations.CreateUsersAuthTables do
   def change do
     create table(:users, primary_key: false) do
       add :id, :binary_id, primary_key: true
-      add :email, :string, null: false, collate: :nocase
+      add :email, :string, null: false, collation: :nocase
       add :hashed_password, :string, null: false
       add :role, :string
       add :confirmed_at, :naive_datetime

@@ -294,11 +294,19 @@ defmodule ExNVR.Devices.Cameras.HttpClient.Milesight do
 
     # same form as the camera web UI, the file is streamed instead of loaded in memory
     with {:ok, _body} <- handle_http_response(keep_config, & &1),
-         {:ok, _body} <-
+         {:ok, body} <-
            (url <> @update_path)
            |> HTTP.upload("file", path, opts)
            |> handle_http_response(& &1) do
-      :ok
+      upgrade_result(body)
+    end
+  end
+
+  # e.g. `{errcode:-1,msg:"failed"}`, not JSON
+  defp upgrade_result(body) do
+    case Regex.run(~r/errcode\s*:\s*(-?\d+)/, body) do
+      [_match, code] when code != "0" -> {:error, {:upgrade_failed, body}}
+      _success -> :ok
     end
   end
 

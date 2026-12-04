@@ -10,9 +10,9 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
   @lan_address "192.168.8.1"
   @nvr_host 100
   @camera_subnets ["192.168.5.1/24", "192.168.1.1/24", "192.168.0.1/24"]
-  @reload_delay to_timeout(second: 20)
-  @gateway_timeout to_timeout(minute: 1)
-  @gateway_poll_interval to_timeout(second: 2)
+  @exec_command ~c"f=/tmp/ex_nvr_router.sh; cat > $f && sh $f; s=$?; rm -f $f; exit $s"
+  # detached, the router reboots once flashed
+  @upgrade_script "(sleep 5; /etc/init.d/dfota start; rut_fota -f -s -k) </dev/null >/dev/null 2>&1 &"
 
   @spec configure(map()) :: Step.t()
   def configure(%{"default_password" => passwd}) do
@@ -29,8 +29,8 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
     with {:ok, info} <- RUT.system_information(),
          info <- %{serial_number: info.serial, model: info.model},
          {:ok, new_config} <- RemoteConnection.push_and_wait("router-info", info),
-         {:ok, output} <- do_configure(curr_passwd, new_config),
-         :ok <- wait_for_new_lan(new_config["lan_address"] || @lan_address) do
+         # the NVR keeps its old address, still served as a camera subnet, until its next lease
+         {:ok, output} <- do_configure(curr_passwd, new_config) do
       SystemSettings.update!(%{
         "router" => %{"password" => new_config["password"], "username" => @router_username}
       })
@@ -57,7 +57,47 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
     %Step{name: :configure_router, status: :error, reason: "no default password provided"}
   end
 
+  @doc """
+  Upgrade the router firmware when Teltonika has a newer one.
+
+  The router reboots once flashed and may cut the NVR power through its relay,
+  run it once the configuration is completed.
+  """
+  @spec upgrade_firmware() :: :ok | {:error, term()}
+  def upgrade_firmware do
+    with {:ok, info} <- RUT.system_information(),
+         {:ok, latest} <- RUT.latest_firmware() do
+      do_upgrade_firmware(info.fw_version, latest)
+    end
+  end
+
+  defp do_upgrade_firmware(current, latest) when latest in [nil, ""] or latest == current do
+    Logger.info("[RemoteConfigurer] Router firmware #{current} is up to date")
+    :ok
+  end
+
+  defp do_upgrade_firmware(current, latest) do
+    Logger.info("[RemoteConfigurer] Upgrade router firmware #{current} -> #{latest}")
+
+    with {:ok, _output} <-
+           ssh_exec(SystemSettings.get_settings().router.password, @upgrade_script) do
+      :ok
+    end
+  end
+
   defp do_configure(password, new_config) do
+    params = assigns_from_config(new_config, VintageNet.get(["interface", "eth0", "mac_address"]))
+
+    script =
+      :code.priv_dir(:ex_nvr_fw)
+      |> Path.join("router/config.eex")
+      |> EEx.eval_file(assigns: params)
+
+    Logger.info("[RemoteConfigurer] Executing router configuration script")
+    ssh_exec(password, script)
+  end
+
+  defp ssh_exec(password, script) do
     {:ok, ip_addr} = Utils.get_default_gateway()
 
     ssh_params = [
@@ -71,20 +111,18 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
 
     with {:ok, ref} <- :ssh.connect(String.to_charlist(ip_addr), 22, ssh_params),
          {:ok, channel} <- :ssh_connection.session_channel(ref, 5000) do
-      params =
-        assigns_from_config(new_config, VintageNet.get(["interface", "eth0", "mac_address"]))
-
-      cmd_path = Path.join(:code.priv_dir(:ex_nvr_fw), "router/config.eex")
-
-      Logger.info("[RemoteConfigurer] Executing router configuration script")
-      do_exec(ref, channel, EEx.eval_file(cmd_path, assigns: params))
+      do_exec(ref, channel, script)
     end
   end
 
-  defp do_exec(ref, channel, cmds) do
-    case :ssh_connection.exec(ref, channel, cmds, :infinity) do
+  # dropbear closes the connection on commands over 9000 bytes, the script goes through stdin
+  defp do_exec(ref, channel, script) do
+    case :ssh_connection.exec(ref, channel, @exec_command, :infinity) do
       :success ->
-        check_output(ref, channel)
+        with :ok <- :ssh_connection.send(ref, channel, script),
+             :ok <- :ssh_connection.send_eof(ref, channel) do
+          check_output(ref, channel)
+        end
 
       :failure ->
         {:error, :exec_failed}
@@ -159,34 +197,4 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
   end
 
   defp ntoa(<<a, b, c, d>>), do: {a, b, c, d} |> :inet.ntoa() |> to_string()
-
-  # the router keeps the old lease valid only if its old subnet is a camera subnet, renew to be safe
-  defp wait_for_new_lan(lan_address) do
-    Process.sleep(@reload_delay)
-
-    Enum.reduce_while(1..2, {:error, :gateway_not_updated}, fn _attempt, error ->
-      renew_lease()
-      if wait_for_gateway(lan_address, @gateway_timeout), do: {:halt, :ok}, else: {:cont, error}
-    end)
-  end
-
-  defp renew_lease do
-    Logger.info("[RemoteConfigurer] Renewing eth0 DHCP lease after router LAN change")
-    config = VintageNet.get_configuration("eth0")
-    VintageNet.deconfigure("eth0", persist: false)
-    VintageNet.configure("eth0", config, persist: false)
-  end
-
-  defp wait_for_gateway(_lan_address, timeout) when timeout <= 0, do: false
-
-  defp wait_for_gateway(lan_address, timeout) do
-    case Utils.get_default_gateway() do
-      {:ok, ^lan_address} ->
-        true
-
-      _other ->
-        Process.sleep(@gateway_poll_interval)
-        wait_for_gateway(lan_address, timeout - @gateway_poll_interval)
-    end
-  end
 end

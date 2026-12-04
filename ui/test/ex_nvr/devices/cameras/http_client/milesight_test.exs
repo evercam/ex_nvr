@@ -472,18 +472,49 @@ defmodule ExNVR.Devices.Cameras.HttpClient.MilesightTest do
       assert ["Digest " <> digest] = Conn.get_req_header(conn, "authorization")
       assert digest =~ ~s(uri="/update.cgi")
       assert digest =~ ~s(nonce="abc")
-      assert [content_type] = Conn.get_req_header(conn, "content-type")
-      assert content_type =~ "multipart/form-data"
+
+      assert ["multipart/form-data; boundary=" <> boundary] =
+               Conn.get_req_header(conn, "content-type")
 
       {:ok, body, conn} = Conn.read_body(conn)
       assert Conn.get_req_header(conn, "content-length") == [to_string(byte_size(body))]
-      assert body =~ ~s(name="file")
-      assert body =~ ~s(filename="firmware")
-      assert body =~ "firmware content"
-      Conn.resp(conn, 200, "{}")
+
+      assert body ==
+               "--#{boundary}\r\n" <>
+                 ~s(Content-Disposition: form-data; name="file"; filename="msfimage.bin"\r\n) <>
+                 "Content-Type: application/octet-stream\r\n\r\n" <>
+                 "firmware content\r\n--#{boundary}--\r\n"
+
+      Conn.resp(conn, 200, "{errcode:0}")
     end)
 
-    assert :ok = Milesight.upgrade_firmware(url, path, username: "admin", password: "pass")
+    assert :ok =
+             Milesight.upgrade_firmware(url, path,
+               username: "admin",
+               password: "pass",
+               filename: "msfimage.bin"
+             )
+  end
+
+  @tag :tmp_dir
+  test "upgrade_firmware/3 rejected by the camera", %{bypass: bypass, url: url, tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "firmware")
+    File.write!(path, "firmware content")
+
+    Bypass.expect_once(bypass, "GET", "/vb.htm", &Conn.resp(&1, 200, "OK keepconfig"))
+
+    # not JSON despite its content type
+    reply = fn conn ->
+      conn
+      |> Conn.put_resp_content_type("application/json")
+      |> Conn.resp(200, ~s({errcode:-1,msg:"failed"}))
+    end
+
+    Bypass.expect_once(bypass, "GET", "/update.cgi", reply)
+    Bypass.expect_once(bypass, "POST", "/update.cgi", reply)
+
+    assert {:error, {:upgrade_failed, ~s({errcode:-1,msg:"failed"})}} =
+             Milesight.upgrade_firmware(url, path, [])
   end
 
   defp osd_response do

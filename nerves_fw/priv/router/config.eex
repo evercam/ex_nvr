@@ -237,4 +237,4 @@ uci commit firewall
 uci commit dhcp
 
 # applied detached, the LAN change drops this SSH session
-(sleep 5; /etc/init.d/network reload; /etc/init.d/firewall reload; /etc/init.d/dnsmasq restart; /etc/init.d/dfota start; rut_fota -f -s -k) </dev/null >/dev/null 2>&1 &
+(sleep 5; /etc/init.d/network reload; /etc/init.d/firewall reload; /etc/init.d/dnsmasq restart) </dev/null >/dev/null 2>&1 &

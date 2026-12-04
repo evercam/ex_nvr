@@ -4,10 +4,12 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
   use ExNVRWeb.ConnCase
 
   import ExNVR.AccountsFixtures
+  import ExNVR.DevicesFixtures
   import Mimic
   import Phoenix.LiveViewTest
 
   alias ExNVR.Devices.Cameras.HttpClient.Milesight
+  alias ExNVR.Devices.Cameras.NetworkSettings
   alias ExNVR.Devices.Onvif.AutoConfig
   alias ExOnvif.Devices.{NetworkInterface, SystemDateAndTime}
   alias ExOnvif.Discovery.Probe
@@ -421,8 +423,86 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
       refute has_element?(lv, "#auto-config-form select")
 
       lv |> element("#auto-config-button") |> render_click()
-      assert has_element?(lv, "#auto-config-main_stream", "Success")
+      assert eventually(fn -> has_element?(lv, "#auto-config-main_stream", "Success") end)
       assert has_element?(lv, "#auto-config-date_time", "Skipped")
+    end
+
+    test "Auto configure moves the camera to a static address", %{conn: conn} do
+      camera_device_fixture("/tmp", %{url: "http://192.168.8.101"})
+
+      new_device = %ExOnvif.Device{
+        manufacturer: "Evercam",
+        address: "http://10.0.0.20",
+        username: "admin",
+        password: "pass",
+        media_ver20_service_path: "/onvif/Media2"
+      }
+
+      test_pid = self()
+
+      expect(ExNVR.Devices.Onvif, :auto_configure, fn _device, opts ->
+        send(test_pid, {:configuring, self()})
+        assert_receive :continue, 1_000
+        assert opts[:steps] == [:network]
+
+        assert opts[:network] == %NetworkSettings{}
+        # NVR devices and discovered cameras are not free
+        assert "192.168.8.101" in opts[:used_addresses]
+        assert "192.168.1.100" in opts[:used_addresses]
+        assert "192.168.1.200" in opts[:used_addresses]
+
+        %AutoConfig{network: {:ok, %{from: "192.168.1.200", to: "10.0.0.20", device: new_device}}}
+      end)
+
+      stub(ExOnvif.Media2, :get_profiles, fn _device -> {:ok, []} end)
+      stub(ExOnvif.Devices, :get_system_date_and_time, fn _device -> {:error, :unavailable} end)
+
+      {:ok, lv, _html} = live(conn, ~p"/onvif-discovery")
+      lv |> element("button", "Scan Network") |> render_click()
+
+      lv
+      |> element("#auth-form")
+      |> render_submit(%{username: "admin", password: "pass", id: "192.168.1.200"})
+
+      lv
+      |> element("#192\\.168\\.1\\.200 button", "View Details")
+      |> render_click()
+
+      assert has_element?(lv, "#auto-config-steps input[value=network][checked]")
+      lv |> form("#auto-config-steps", %{steps: ["", "network"]}) |> render_change()
+
+      # nothing to ask, the addresses are computed
+      refute has_element?(lv, "#auto-config-form select")
+
+      # the camera is reached on its new address
+      expect(ExOnvif.Devices, :get_network_interfaces, fn ^new_device ->
+        {:ok,
+         [
+           %NetworkInterface{
+             info: %NetworkInterface.Info{name: "eth0", hw_address: "aa:bb:cc:00:11:22"},
+             ipv4: %NetworkInterface.IPv4{
+               enabled: true,
+               config: %NetworkInterface.IPv4.Config{
+                 dhcp: false,
+                 manual: %{address: "10.0.0.20", prefix_length: 24}
+               }
+             }
+           }
+         ]}
+      end)
+
+      lv |> element("#auto-config-button") |> render_click()
+
+      # runs in background, the page stays responsive
+      assert_receive {:configuring, task}
+      assert has_element?(lv, "#auto-config-network", "Configuring...")
+      send(task, :continue)
+
+      assert eventually(fn -> has_element?(lv, "#auto-config-network", "Success") end)
+      assert has_element?(lv, "#auto-config-network", "192.168.1.200 → 10.0.0.20")
+
+      render_click(lv, "close-auto-config-result")
+      assert lv |> element("div span[phx-click]", "Network") |> render_click() =~ "10.0.0.20"
     end
 
     test "Auto configure upgrades the firmware before the other steps", %{conn: conn} do
@@ -572,7 +652,7 @@ defmodule ExNVRWeb.OnvifDiscoveryLiveTest do
       |> element("#auto-config-form")
       |> render_submit(%{auto_config: %{timezone: "Asia/Kolkata"}})
 
-      assert has_element?(lv, "#auto-config-main_stream", "Success")
+      assert eventually(fn -> has_element?(lv, "#auto-config-main_stream", "Success") end)
       assert has_element?(lv, "#auto-config-date_time", "Success")
       assert has_element?(lv, "#auto-config-sub_stream", "Failed")
       assert has_element?(lv, "#auto-config-sub_stream details pre", "boom")
