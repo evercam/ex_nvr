@@ -44,7 +44,7 @@ defmodule ExNVRWeb.DashboardLive do
           device={Map.take(@current_device, [:id, :name, :timezone])}
           live-view-enabled={@live_view_enabled?}
           live-view-disabled-reason={@live_view_disabled_reason}
-          ptz-enabled={@ptz_enabled?}
+          ptz-capabilities={@ptz_capabilities}
           start-date={@start_date}
           v-on:switch_stream={JS.push("switch_stream")}
           v-on:switch_device={JS.push("switch_device")}
@@ -384,7 +384,7 @@ defmodule ExNVRWeb.DashboardLive do
   end
 
   defp assign_ptz(%{assigns: %{current_device: nil}} = socket, _previous_device) do
-    assign(socket, ptz_enabled?: false, onvif_device: nil)
+    assign(socket, ptz_capabilities: nil, onvif_device: nil)
   end
 
   defp assign_ptz(%{assigns: %{current_device: %{id: id}}} = socket, %Device{id: id}) do
@@ -392,20 +392,36 @@ defmodule ExNVRWeb.DashboardLive do
   end
 
   defp assign_ptz(socket, _previous_device) do
-    with {:ok, onvif_device} <- Onvif.onvif_device(socket.assigns.current_device),
-         {:ok, _capabilities} <- PTZ.get_service_capabilities(onvif_device) do
-      assign(socket, ptz_enabled?: true, onvif_device: onvif_device)
+    device = socket.assigns.current_device
+
+    with {:ok, onvif_device} <- Onvif.onvif_device(device),
+         {:ok, %PTZ.Configurations{node_token: node_token}} <-
+           PTZ.get_configurations(onvif_device, device.stream_config.profile_token),
+         {:ok, node} <- PTZ.get_node(onvif_device, node_token),
+         %{} = capabilities <- ptz_capabilities(node) do
+      assign(socket, ptz_capabilities: capabilities, onvif_device: onvif_device)
     else
-      _error -> assign(socket, ptz_enabled?: false, onvif_device: nil)
+      _error -> assign(socket, ptz_capabilities: nil, onvif_device: nil)
     end
   rescue
     error ->
       Logger.warning("[PTZ] could not get onvif device: #{inspect(error)}")
-      assign(socket, ptz_enabled?: false, onvif_device: nil)
+      assign(socket, ptz_capabilities: nil, onvif_device: nil)
   catch
     :exit, reason ->
       Logger.warning("[PTZ] could not get onvif device: #{inspect(reason)}")
-      assign(socket, ptz_enabled?: false, onvif_device: nil)
+      assign(socket, ptz_capabilities: nil, onvif_device: nil)
+  end
+
+  defp ptz_capabilities(%PTZ.Node{supported_ptz_spaces: nil}), do: nil
+
+  defp ptz_capabilities(%PTZ.Node{supported_ptz_spaces: spaces} = node) do
+    pan_tilt? = not is_nil(spaces.continuous_pan_tilt_velocity_space)
+    zoom? = not is_nil(spaces.continuous_zoom_velocity_space)
+
+    if pan_tilt? or zoom?,
+      do: %{pan_tilt: pan_tilt?, zoom: zoom?, home: node.home_supported == true},
+      else: nil
   end
 
   defp live_view_enabled?(socket) do
