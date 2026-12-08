@@ -16,12 +16,15 @@ defmodule ExNVR.Devices.OnvifTest do
   alias ExNVR.Devices.Onvif
   alias ExNVR.Devices.Onvif.AutoConfig
   alias ExOnvif.Devices.NetworkInterface
+  alias ExOnvif.PTZ
+  alias ExOnvif.Schemas.{FloatRange, Space1DDescription}
 
   @device %ExOnvif.Device{manufacturer: "HIKVISION"}
 
   setup_all do
     Mimic.copy(ExOnvif.Devices)
     Mimic.copy(ExOnvif.Media2)
+    Mimic.copy(ExOnvif.PTZ)
     Mimic.copy(Milesight)
     Mimic.copy(Firmware)
   end
@@ -243,10 +246,88 @@ defmodule ExNVR.Devices.OnvifTest do
                Onvif.auto_configure(device, steps: [:image_settings])
     end
 
+    test "zoom out with image settings after a firmware upgrade", %{device: device} do
+      device = %{device | ptz_ver20_service_path: "/onvif/ptz"}
+      stub(Milesight, :set_image_settings, fn _url, _settings, _opts -> :ok end)
+      expect_zoom_node(zoom_space())
+
+      expect(PTZ, :absolute_move, fn ^device, move ->
+        assert %PTZ.AbsoluteMove{profile_token: "profile_1", position: position} = move
+        assert %PTZ.Vector{zoom: 0.0, zoom_space: "zoom-space", pan_tilt: nil} = position
+        {:error, %{status: 500, response: "busy"}}
+      end)
+
+      assert %AutoConfig{image_settings: {:error, %{status: 500}}} =
+               Onvif.auto_configure(device, steps: [:image_settings], zoom_out: true)
+
+      reject(PTZ, :absolute_move, 2)
+
+      assert %AutoConfig{image_settings: :ok} =
+               Onvif.auto_configure(device, steps: [:image_settings])
+    end
+
     test "skip streams on other vendors" do
       reject(ExOnvif.Media2, :get_profiles, 1)
       assert Onvif.auto_configure(@device, steps: []) == %AutoConfig{}
     end
+  end
+
+  describe "zoom_out/1" do
+    setup do
+      %{device: %ExOnvif.Device{ptz_ver20_service_path: "/onvif/ptz"}}
+    end
+
+    test "move to the widest zoom, pan and tilt untouched", %{device: device} do
+      expect_zoom_node(zoom_space())
+
+      expect(PTZ, :absolute_move, fn ^device, move ->
+        assert move.position == %PTZ.Vector{zoom: 0.0, zoom_space: "zoom-space"}
+        :ok
+      end)
+
+      assert :ok = Onvif.zoom_out(device)
+    end
+
+    test "skip cameras without zoom", %{device: device} do
+      reject(PTZ, :absolute_move, 2)
+      assert :ok = Onvif.zoom_out(%{device | ptz_ver20_service_path: nil})
+
+      expect_zoom_node(nil)
+      assert :ok = Onvif.zoom_out(device)
+
+      expect(ExOnvif.Media2, :get_profiles, fn _device ->
+        {:ok, [%{reference_token: "profile_1"}]}
+      end)
+
+      expect(PTZ, :get_configurations, fn _device, "profile_1" ->
+        {:error, %{status: 500, response: "no ptz"}}
+      end)
+
+      assert :ok = Onvif.zoom_out(device)
+    end
+  end
+
+  defp zoom_space do
+    %Space1DDescription{uri: "zoom-space", x_range: %FloatRange{min: 0.0, max: 1.0}}
+  end
+
+  defp expect_zoom_node(zoom_space) do
+    expect(ExOnvif.Media2, :get_profiles, fn _device ->
+      {:ok, [%{reference_token: "profile_1"}, %{reference_token: "profile_2"}]}
+    end)
+
+    expect(PTZ, :get_configurations, fn _device, "profile_1" ->
+      {:ok, %PTZ.Configurations{node_token: "node_1"}}
+    end)
+
+    expect(PTZ, :get_node, fn _device, "node_1" ->
+      {:ok,
+       %PTZ.Node{
+         supported_ptz_spaces: %PTZ.Node.SupportedPTZSpaces{
+           absolute_zoom_position_space: zoom_space
+         }
+       }}
+    end)
   end
 
   describe "firmware" do

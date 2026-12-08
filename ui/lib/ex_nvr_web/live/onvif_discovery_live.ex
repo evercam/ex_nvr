@@ -411,7 +411,9 @@ defmodule ExNVRWeb.OnvifDiscoveryLive do
 
     {:ok, _pid} =
       Task.Supervisor.start_child(ExNVR.TaskSupervisor, fn ->
-        Devices.Onvif.upgrade_firmware(device, firmware, notify)
+        result = Devices.Onvif.upgrade_firmware(device, firmware, notify)
+        # the upgrade may leave the lens zoomed in
+        opts = [zoom_out: result == :ok] ++ opts
         send(pid, {:auto_config_done, id, Devices.Onvif.auto_configure(device, opts)})
       end)
 
