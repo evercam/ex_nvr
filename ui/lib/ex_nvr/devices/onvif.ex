@@ -20,6 +20,7 @@ defmodule ExNVR.Devices.Onvif do
   alias ExOnvif.Devices.{NetworkInterfaceSetConfiguration, NTP, SystemDateAndTime}
   alias ExOnvif.Media2
   alias ExOnvif.Media2.Profile.VideoEncoder
+  alias ExOnvif.PTZ
   alias ExOnvif.Search
   alias ExOnvif.Search.{FindRecordings, GetRecordingSearchResults}
 
@@ -255,14 +256,7 @@ defmodule ExNVR.Devices.Onvif do
     |> maybe_configure(steps, :streams, &do_configure_profiles(&1, onvif_device))
     |> maybe_configure(steps, :image_settings, fn auto_config ->
       configure_milesight(auto_config, :image_settings, fn ->
-        settings = %ImageSettings{
-          brightness: 50,
-          contrast: 65,
-          saturation: 60,
-          ldc: true
-        }
-
-        Milesight.set_image_settings(onvif_device.address, settings, opts)
+        configure_image_settings(onvif_device, opts, config_opts[:zoom_out])
       end)
     end)
     |> maybe_configure(steps, :osd, fn auto_config ->
@@ -335,6 +329,48 @@ defmodule ExNVR.Devices.Onvif do
       :error -> {:error, {:unknown_timezone, timezone}}
     end
   end
+
+  @doc """
+  Zoom the lens fully out, cameras without a motorized lens are left untouched.
+  """
+  @spec zoom_out(ExOnvif.Device.t()) :: :ok | {:error, term()}
+  def zoom_out(%ExOnvif.Device{ptz_ver20_service_path: nil}), do: :ok
+
+  def zoom_out(onvif_device) do
+    # the camera default profile carries the PTZ configuration
+    with {:ok, [profile | _rest]} <- Media2.get_profiles(onvif_device),
+         {:ok, node} <- ptz_node(onvif_device, profile.reference_token) do
+      do_zoom_out(onvif_device, profile.reference_token, node)
+    end
+  end
+
+  defp ptz_node(onvif_device, profile_token) do
+    case PTZ.get_configurations(onvif_device, profile_token) do
+      {:ok, %PTZ.Configurations{node_token: node_token}} -> PTZ.get_node(onvif_device, node_token)
+      _no_ptz -> {:ok, nil}
+    end
+  end
+
+  defp do_zoom_out(onvif_device, profile_token, %PTZ.Node{
+         supported_ptz_spaces: %{absolute_zoom_position_space: %{uri: uri, x_range: %{min: min}}}
+       }) do
+    Logger.info("[Onvif] Zoom out to #{min}")
+    position = %PTZ.Vector{zoom: min, zoom_space: uri}
+    PTZ.absolute_move(onvif_device, PTZ.AbsoluteMove.new(profile_token, position))
+  end
+
+  defp do_zoom_out(_onvif_device, _profile_token, _node), do: :ok
+
+  defp configure_image_settings(onvif_device, opts, zoom_out?) do
+    settings = %ImageSettings{brightness: 50, contrast: 65, saturation: 60, ldc: true}
+
+    with :ok <- Milesight.set_image_settings(onvif_device.address, settings, opts) do
+      maybe_zoom_out(onvif_device, zoom_out?)
+    end
+  end
+
+  defp maybe_zoom_out(onvif_device, true), do: zoom_out(onvif_device)
+  defp maybe_zoom_out(_onvif_device, _zoom_out?), do: :ok
 
   defp configure_milesight(auto_config, field, config_fn) do
     case config_fn.() do
