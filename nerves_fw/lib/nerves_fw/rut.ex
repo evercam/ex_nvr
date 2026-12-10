@@ -101,6 +101,17 @@ defmodule ExNVR.Nerves.RUT do
     end
   end
 
+  def set_timezone(timezone) do
+    data = %{".type" => "ntpclient", "zoneName" => timezone}
+
+    with {:ok, client} <- Auth.get_client() do
+      # gps_sync only exists on routers with GPS, others reject the whole request
+      client
+      |> put_ntp_client(Map.put(data, "gps_sync", "0"))
+      |> retry_without_gps_sync(client, data)
+    end
+  end
+
   def users_config, do: do_request(nil, "/users/config")
 
   def update_user_config(id, config) do
@@ -181,6 +192,20 @@ defmodule ExNVR.Nerves.RUT do
       |> handle_response()
     end
   end
+
+  defp put_ntp_client(client, data) do
+    client
+    |> Req.put(url: "/date_time/ntp/client/config/ntpclient", json: %{data: data})
+    |> handle_response()
+  end
+
+  defp retry_without_gps_sync({:error, errors} = error, client, data) when is_list(errors) do
+    if Enum.any?(errors, &match?(%{"source" => "gps_sync"}, &1)),
+      do: put_ntp_client(client, data),
+      else: error
+  end
+
+  defp retry_without_gps_sync(result, _client, _data), do: result
 
   defp do_request(client, url, response_handler \\ &Function.identity/1)
 

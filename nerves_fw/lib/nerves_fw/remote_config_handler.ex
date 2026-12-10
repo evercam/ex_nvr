@@ -28,19 +28,28 @@ defmodule ExNVR.Nerves.RemoteConfigHandler do
 
     case SystemSettings.update(params) do
       {:ok, new_settings} ->
-        if power_schedule_updated?(settings.power_schedule, new_settings.power_schedule) do
-          Logger.info("[RemoteConfigHandler] Updating router schedule")
-          update_router_schedule(new_settings.power_schedule.schedule)
-        end
-
-        if settings.power_type != new_settings.power_type do
-          handle_power_type_update(new_settings.power_type)
-        end
+        apply_settings_changes(settings, new_settings)
 
       {:error, reason} ->
         Logger.error(
           "[RemoteConfigHandler] Failed to update router or power schedule settings: #{inspect(reason)}"
         )
+    end
+  end
+
+  defp apply_settings_changes(settings, new_settings) do
+    if power_schedule_updated?(settings.power_schedule, new_settings.power_schedule) do
+      Logger.info("[RemoteConfigHandler] Updating router schedule")
+      update_router_schedule(new_settings.power_schedule.schedule)
+    end
+
+    if settings.router.timezone != new_settings.router.timezone do
+      Logger.info("[RemoteConfigHandler] Updating router timezone")
+      update_router_timezone(new_settings.router.timezone)
+    end
+
+    if settings.power_type != new_settings.power_type do
+      handle_power_type_update(new_settings.power_type)
     end
   end
 
@@ -54,6 +63,13 @@ defmodule ExNVR.Nerves.RemoteConfigHandler do
     with {:error, reason} <- RUT.set_scheduler(schedule) do
       Logger.error("Failed to set router schedule: #{inspect(reason)}")
       Sentry.capture_message("Failed to set router schedule", extra: %{reason: reason})
+    end
+  end
+
+  defp update_router_timezone(timezone) do
+    with {:error, reason} <- RUT.set_timezone(timezone) do
+      Logger.error("Failed to set router timezone: #{inspect(reason)}")
+      Sentry.capture_message("Failed to set router timezone", extra: %{reason: reason})
     end
   end
 

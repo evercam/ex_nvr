@@ -97,6 +97,18 @@ defmodule ExNVR.SystemSettingsTest do
            }
   end
 
+  test "router: update and validate timezone" do
+    assert {:ok, settings} =
+             SystemSettings.update_router_settings(%{"timezone" => "Europe/Dublin"})
+
+    assert settings.router.timezone == "Europe/Dublin"
+
+    assert {:error, changeset} =
+             SystemSettings.update_router_settings(%{timezone: "Mars/Olympus"})
+
+    assert %{router: %{timezone: ["is invalid"]}} = errors_on(changeset)
+  end
+
   test "ups: ac and battery pins should not be the same" do
     assert {:error, changeset} =
              SystemSettings.update_ups_settings(%{ac_pin: "GPIO10", battery_pin: "GPIO10"})
