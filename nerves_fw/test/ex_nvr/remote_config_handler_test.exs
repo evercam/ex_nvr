@@ -53,10 +53,21 @@ defmodule ExNVR.Nerves.RemoteConfigHandlerTest do
     test "does not update the router schedule when the power schedule is unchanged" do
       mark_configured()
       reject(&RUT.set_scheduler/1)
+      reject(&RUT.set_timezone/1)
 
       RemoteConfigHandler.handle_message("config", %{"router" => %{"username" => "user"}})
 
       assert SystemSettings.get_settings().router.username == "user"
+    end
+
+    test "updates the router timezone when it changes" do
+      mark_configured()
+      expect(RUT, :set_timezone, fn "Europe/Dublin" -> :ok end)
+
+      config = %{"router" => %{"timezone" => "Europe/Dublin"}}
+      RemoteConfigHandler.handle_message("config", config)
+
+      assert SystemSettings.get_settings().router.timezone == "Europe/Dublin"
     end
 
     test "enables serial port checker and updates ups when power type is solar on giraffe" do

@@ -43,6 +43,7 @@ defmodule ExNVR.Nerves.SystemSettings do
         @derive JSON.Encoder
         field :username, :string
         field :password, :string
+        field :timezone, :string, default: "UTC"
       end
 
       embeds_one :ups, UPS, primary_key: false, on_replace: :update do
@@ -125,7 +126,10 @@ defmodule ExNVR.Nerves.SystemSettings do
     end
 
     defp router_changeset(changeset, params) do
-      cast(changeset, params, [:username, :password])
+      changeset
+      |> cast(params, [:username, :password, :timezone])
+      |> validate_required(:timezone)
+      |> validate_inclusion(:timezone, Tzdata.zone_list())
     end
 
     # `reboot_at` is only meaningful when an interval is set.

@@ -32,7 +32,11 @@ defmodule ExNVR.Nerves.RemoteConfigurer.Router do
          # the NVR keeps its old address, still served as a camera subnet, until its next lease
          {:ok, output} <- do_configure(curr_passwd, new_config) do
       SystemSettings.update!(%{
-        "router" => %{"password" => new_config["password"], "username" => @router_username}
+        "router" => %{
+          "password" => new_config["password"],
+          "username" => @router_username,
+          "timezone" => new_config["timezone"] || "UTC"
+        }
       })
 
       Logger.info("""
