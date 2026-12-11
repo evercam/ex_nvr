@@ -41,10 +41,12 @@ defmodule ExNVR.Pipelines.Main do
 
   alias __MODULE__.State
   alias ExNVR.{Devices, Recordings, Utils}
-  alias ExNVR.Elements.VideoStreamStatReporter
+  alias ExNVR.Elements.{VideoBufferer, VideoStreamStatReporter}
   alias ExNVR.Model.Device
   alias ExNVR.Pipeline.{Output, Source, StorageMonitor}
   alias ExNVR.Pipeline.Output.BinaryStream
+  alias ExNVR.Triggers
+  alias ExNVR.Triggers.Targets.TriggerRecording
 
   @type encoding :: :H264 | :H265
 
@@ -305,7 +307,7 @@ defmodule ExNVR.Pipelines.Main do
   def handle_info({:storage_monitor, :record?, false}, ctx, state) do
     Membrane.Logger.info("[StorageMonitor] stop recording")
 
-    childs_to_delete = [
+    static_children = [
       {:thumbnailer, :sub_stream},
       {:storage, :sub_stream},
       {:storage, :main_stream}
@@ -315,7 +317,7 @@ defmodule ExNVR.Pipelines.Main do
 
     actions =
       Map.keys(ctx.children)
-      |> Enum.filter(&Enum.member?(childs_to_delete, &1))
+      |> Enum.filter(&Enum.member?(static_children, &1))
       |> then(&[remove_children: &1])
 
     {actions, state}
@@ -468,6 +470,7 @@ defmodule ExNVR.Pipelines.Main do
 
   defp build_main_stream_spec(state) do
     build_main_stream_storage_spec(state) ++
+      build_video_bufferer_specs(state) ++
       [
         get_child(:tee)
         |> via_out(:push_output)
@@ -506,6 +509,34 @@ defmodule ExNVR.Pipelines.Main do
   defp source_tee({_name, :sub_stream}), do: {:tee, :sub_stream}
   defp source_tee(_main_stream_child), do: :tee
 
+  # Create VideoBufferer → Storage chains at stream start.
+  # The bufferer gates what reaches Storage (buffering vs forwarding mode),
+  # so Storage can always be attached.
+  defp build_video_bufferer_specs(state) do
+    if Device.recording_mode(state.device) == :on_event do
+      target_configs = Triggers.trigger_recording_configs_for_device(state.device.id)
+
+      Enum.map(target_configs, fn target_config ->
+        opts = TriggerRecording.to_bufferer_opts(target_config.config)
+
+        get_child(:tee)
+        |> via_out(:push_output)
+        |> child({:video_bufferer, target_config.id}, %VideoBufferer{
+          topic: TriggerRecording.topic(target_config.id),
+          limit: opts[:limit] || {:keyframes, 3},
+          event_timeout: opts[:event_timeout] || 30_000
+        })
+        |> child({:storage, {:on_event, target_config.id}}, %Output.Storage{
+          device: state.device,
+          target_segment_duration: state.segment_duration,
+          correct_timestamp: true
+        })
+      end)
+    else
+      []
+    end
+  end
+
   defp build_sub_stream_spec(%{device: device} = state) do
     [
       get_child({:tee, :sub_stream})
@@ -532,15 +563,20 @@ defmodule ExNVR.Pipelines.Main do
   defp build_main_stream_storage_spec(%{record_main_stream?: false}), do: []
 
   defp build_main_stream_storage_spec(state) do
-    [
-      get_child(:tee)
-      |> via_out(:push_output)
-      |> child({:storage, :main_stream}, %Output.Storage{
-        device: state.device,
-        target_segment_duration: state.segment_duration,
-        correct_timestamp: true
-      })
-    ]
+    if Device.recording_mode(state.device) == :on_event do
+      # on_event storage is handled by build_video_bufferer_specs at stream start
+      []
+    else
+      [
+        get_child(:tee)
+        |> via_out(:push_output)
+        |> child({:storage, :main_stream}, %Output.Storage{
+          device: state.device,
+          target_segment_duration: state.segment_duration,
+          correct_timestamp: true
+        })
+      ]
+    end
   end
 
   defp build_sub_stream_storage_spec(%{record_main_stream?: false}), do: []
