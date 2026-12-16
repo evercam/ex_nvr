@@ -32,6 +32,7 @@ defmodule ExNVR.Nerves.Updater do
   updater this starts, so this module needs nothing else.
   """
 
+  alias ExNVR.Nerves.Utils
   alias NervesHubLink.Message.UpdateInfo
   alias NervesHubLink.UpdateManager.{PartsUpdater, StreamingUpdater}
 
@@ -98,7 +99,7 @@ defmodule ExNVR.Nerves.Updater do
     ref = make_ref()
 
     {pid, monitor} =
-      spawn_monitor(fn -> send(parent, {ref, df_available_bytes(existing_ancestor(path))}) end)
+      spawn_monitor(fn -> send(parent, {ref, Utils.available_bytes(existing_ancestor(path))}) end)
 
     receive do
       {^ref, bytes} ->
@@ -121,22 +122,6 @@ defmodule ExNVR.Nerves.Updater do
 
         0
     end
-  end
-
-  # POSIX output: a header, then
-  # "<filesystem> <1024-blocks> <used> <available> <capacity> <mounted on>".
-  defp df_available_bytes(path) do
-    with {output, 0} <- System.cmd("df", ["-Pk", path], stderr_to_stdout: true),
-         [_header, line | _rest] <- String.split(output, "\n", trim: true),
-         [_filesystem, _blocks, _used, available | _rest] <- String.split(line),
-         {kib, ""} <- Integer.parse(available) do
-      kib * 1024
-    else
-      _unparseable -> 0
-    end
-  rescue
-    # No df on the PATH.
-    _error -> 0
   end
 
   # df only reports on a path that exists, and the cache directory doesn't

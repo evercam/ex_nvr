@@ -72,7 +72,8 @@ defmodule ExNVR.Nerves.Application do
       {ExNVR.Nerves.Monitoring.PowerSchedule, []},
       {ExNVR.Nerves.Monitoring.AutoReboot, []},
       {ExNVR.Nerves.Monitoring.Victron, []},
-      {ExNVR.Nerves.RUT.Auth, []}
+      {ExNVR.Nerves.RUT.Auth, []},
+      {ExNVR.Nerves.Backup.Scheduler, []}
     ]
   end
 end

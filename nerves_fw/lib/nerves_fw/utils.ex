@@ -39,4 +39,24 @@ defmodule ExNVR.Nerves.Utils do
       {:error, _} -> nil
     end
   end
+
+  @doc """
+  Free space of the filesystem holding `path`, `0` if it cannot be determined.
+  """
+  @spec available_bytes(Path.t()) :: non_neg_integer()
+  def available_bytes(path) do
+    # POSIX output: a header, then
+    # "<filesystem> <1024-blocks> <used> <available> <capacity> <mounted on>".
+    with {output, 0} <- System.cmd("df", ["-Pk", path], stderr_to_stdout: true),
+         [_header, line | _rest] <- String.split(output, "\n", trim: true),
+         [_filesystem, _blocks, _used, available | _rest] <- String.split(line),
+         {kib, ""} <- Integer.parse(available) do
+      kib * 1024
+    else
+      _unparseable -> 0
+    end
+  rescue
+    # No df on the PATH.
+    _error -> 0
+  end
 end
