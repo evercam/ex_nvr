@@ -40,7 +40,7 @@ defmodule ExNVR.MixProject do
       {:video_processor, path: "../video_processor"},
       {:rtsp, "~> 0.8.0"},
       {:ex_sdp, "~> 1.0"},
-      {:bcrypt_elixir, "~> 3.0"},
+      {:bcrypt_elixir, "~> 4.0"},
       {:phoenix_pubsub, "~> 2.1"},
       {:ecto_sql, "~> 3.12"},
       {:ecto_sqlite3, ">= 0.0.0"},
