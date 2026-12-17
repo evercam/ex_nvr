@@ -28,6 +28,7 @@ defmodule ExNVR.Nerves.SystemSettings do
       field :kit_serial, :string
       field :configured, :boolean, default: false
       field :power_type, Ecto.Enum, values: @power_values, default: :other
+      field :backup_interval_days, :integer, default: 2
 
       embeds_one :power_schedule, PowerSchedule, primary_key: false, on_replace: :update do
         @derive JSON.Encoder
@@ -82,7 +83,12 @@ defmodule ExNVR.Nerves.SystemSettings do
 
     def changeset(settings \\ %__MODULE__{}, params) do
       settings
-      |> cast(params, [:kit_serial, :configured, :power_type])
+      |> cast(params, [:kit_serial, :configured, :power_type, :backup_interval_days])
+      |> validate_required([:backup_interval_days])
+      |> validate_number(:backup_interval_days,
+        greater_than_or_equal_to: 1,
+        less_than_or_equal_to: 30
+      )
       |> cast_embed(:power_schedule, with: &power_schedule_changeset/2)
       |> cast_embed(:router, with: &router_changeset/2)
       |> cast_embed(:ups, with: &ups_changeset/2)

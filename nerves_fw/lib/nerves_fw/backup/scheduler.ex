@@ -1,6 +1,6 @@
 defmodule ExNVR.Nerves.Backup.Scheduler do
   @moduledoc """
-  Run a backup of the kit once a day.
+  Run a backup of the kit every `backup_interval_days` days, as set in the system settings.
 
   The date of the last backup is stored on disk, so reboots neither skip nor repeat a backup.
   """
@@ -12,7 +12,6 @@ defmodule ExNVR.Nerves.Backup.Scheduler do
   alias ExNVR.Nerves.{Backup, SystemSettings, SystemStatus}
 
   @default_path "/data/backup.json"
-  @interval_seconds 24 * 60 * 60
   @tick to_timeout(minute: 5)
   # random, so that the kits don't upload at the same time after a fleet update
   @min_initial_delay to_timeout(minute: 5)
@@ -26,13 +25,13 @@ defmodule ExNVR.Nerves.Backup.Scheduler do
   end
 
   @doc false
-  @spec due?(DateTime.t() | nil, DateTime.t()) :: boolean()
-  def due?(nil, _now), do: true
+  @spec due?(DateTime.t() | nil, DateTime.t(), pos_integer()) :: boolean()
+  def due?(nil, _now, _interval_days), do: true
 
-  def due?(last_backup_at, now) do
+  def due?(last_backup_at, now, interval_days) do
     elapsed = DateTime.diff(now, last_backup_at)
     # a date in the future comes from a wrong clock
-    elapsed < 0 or elapsed >= @interval_seconds
+    elapsed < 0 or elapsed >= interval_days * 24 * 60 * 60
   end
 
   @doc false
@@ -73,7 +72,10 @@ defmodule ExNVR.Nerves.Backup.Scheduler do
 
   @impl true
   def handle_info(:check, state) do
-    if due?(state.status.last_backup_at, DateTime.utc_now()) and ready?() do
+    settings = SystemSettings.get_settings()
+
+    if ready?(settings) and
+         due?(state.status.last_backup_at, DateTime.utc_now(), settings.backup_interval_days) do
       {:noreply, start_backup(state)}
     else
       {:noreply, schedule(state, state.tick)}
@@ -110,8 +112,7 @@ defmodule ExNVR.Nerves.Backup.Scheduler do
   # in its own process, listing the disks may be slow or fail
   defp clean, do: Task.Supervisor.start_child(ExNVR.TaskSupervisor, &Backup.clean/0)
 
-  defp ready? do
-    settings = SystemSettings.get_settings()
+  defp ready?(settings) do
     settings.configured and settings.kit_serial != nil and NervesTime.synchronized?()
   end
 

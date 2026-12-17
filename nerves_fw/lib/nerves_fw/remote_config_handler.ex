@@ -24,6 +24,11 @@ defmodule ExNVR.Nerves.RemoteConfigHandler do
       auto_reboot: config["auto_reboot"] || %{}
     }
 
+    params =
+      if config["backup_interval_days"],
+        do: Map.put(params, :backup_interval_days, config["backup_interval_days"]),
+        else: params
+
     handle_installer_mode(config["installer_mode"])
 
     case SystemSettings.update(params) do

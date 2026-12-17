@@ -42,13 +42,14 @@ defmodule ExNVR.Nerves.Backup.SchedulerTest do
     %{path: path, opts: [enabled: true, path: path, initial_delay: 0, tick: 10, min_backoff: 10]}
   end
 
-  test "due?/2" do
+  test "due?/3" do
     now = ~U(2026-12-16 10:00:00Z)
 
-    assert Scheduler.due?(nil, now)
-    assert Scheduler.due?(DateTime.add(now, -24, :hour), now)
-    assert Scheduler.due?(DateTime.add(now, 1, :hour), now)
-    refute Scheduler.due?(DateTime.add(now, -23, :hour), now)
+    assert Scheduler.due?(nil, now, 2)
+    assert Scheduler.due?(DateTime.add(now, -48, :hour), now, 2)
+    assert Scheduler.due?(DateTime.add(now, -24, :hour), now, 1)
+    assert Scheduler.due?(DateTime.add(now, 1, :hour), now, 2)
+    refute Scheduler.due?(DateTime.add(now, -47, :hour), now, 2)
   end
 
   test "backoff/1 is capped" do
@@ -61,7 +62,7 @@ defmodule ExNVR.Nerves.Backup.SchedulerTest do
     assert :ignore = Scheduler.start_link(path: path)
   end
 
-  test "runs once a day, also after a restart", %{opts: opts} do
+  test "runs once per interval, also after a restart", %{opts: opts} do
     start_supervised!({Scheduler, opts})
 
     assert_receive :backup, 1000
@@ -73,6 +74,17 @@ defmodule ExNVR.Nerves.Backup.SchedulerTest do
 
     assert_receive {:status, %{last_backup_at: %DateTime{}, size: 10}}, 1000
     refute_receive :backup, 100
+  end
+
+  test "uses the interval from the system settings", %{opts: opts, path: path} do
+    two_days_ago = DateTime.add(DateTime.utc_now(), -47, :hour)
+    File.write!(path, JSON.encode!(%{last_backup_at: two_days_ago, size: 10}))
+
+    start_supervised!({Scheduler, opts})
+    refute_receive :backup, 100
+
+    {:ok, _settings} = SystemSettings.update(%{backup_interval_days: 1})
+    assert_receive :backup, 1000
   end
 
   test "retries after an error or a crash", %{opts: opts} do
