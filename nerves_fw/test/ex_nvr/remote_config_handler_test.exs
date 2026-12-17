@@ -40,6 +40,16 @@ defmodule ExNVR.Nerves.RemoteConfigHandlerTest do
       assert SystemSettings.get_settings().power_type == :other
     end
 
+    test "updates the backup interval, a missing one is kept" do
+      mark_configured()
+
+      RemoteConfigHandler.handle_message("config", %{"backup_interval_days" => 5})
+      assert SystemSettings.get_settings().backup_interval_days == 5
+
+      RemoteConfigHandler.handle_message("config", %{"power_type" => "solar"})
+      assert SystemSettings.get_settings().backup_interval_days == 5
+    end
+
     test "updates the router schedule when the power schedule changes" do
       mark_configured()
       expect(RUT, :set_scheduler, fn _schedule -> :ok end)

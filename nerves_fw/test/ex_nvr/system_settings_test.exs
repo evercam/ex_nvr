@@ -97,6 +97,37 @@ defmodule ExNVR.SystemSettingsTest do
            }
   end
 
+  describe "backup interval" do
+    test "defaults to two days, also for a settings file without it", %{tmp_dir: tmp_dir} do
+      assert SystemSettings.get_settings().backup_interval_days == 2
+
+      path = Path.join(tmp_dir, "old_settings.json")
+      File.write!(path, JSON.encode!(%{kit_serial: "KIT-1"}))
+
+      pid =
+        start_supervised!({SystemSettings, [path: path, name: :old_settings]}, id: :old_settings)
+
+      assert SystemSettings.get_settings(pid).backup_interval_days == 2
+    end
+
+    test "is stored and reloaded from disk", %{tmp_dir: tmp_dir} do
+      assert {:ok, %{backup_interval_days: 7}} =
+               SystemSettings.update(%{"backup_interval_days" => "7"})
+
+      path = Path.join(tmp_dir, "settings.json")
+      pid = start_supervised!({SystemSettings, [path: path, name: :reloaded]}, id: :reloaded)
+      assert SystemSettings.get_settings(pid).backup_interval_days == 7
+    end
+
+    test "rejects values outside 1 to 30 days" do
+      for interval <- [0, 31, nil] do
+        assert {:error, _changeset} = SystemSettings.update(%{backup_interval_days: interval})
+      end
+
+      assert SystemSettings.get_settings().backup_interval_days == 2
+    end
+  end
+
   test "router: update and validate timezone" do
     assert {:ok, settings} =
              SystemSettings.update_router_settings(%{"timezone" => "Europe/Dublin"})
