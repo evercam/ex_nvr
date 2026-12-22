@@ -142,7 +142,22 @@ defmodule ExNVR.Hardware.Victron do
     h23: 0
   ]
 
-  @battery_monitor_pids ["0xA389", "0xA38A", "0xA38B"]
+  # SmartShunt 500A/1000A/2000A (standard, IP67, IP65) and 300A
+  @battery_monitor_pids [
+    "0xA389",
+    "0xA38A",
+    "0xA38B",
+    "0xA38C",
+    "0xA38D",
+    "0xA38E",
+    "0xC030",
+    "0xC031",
+    "0xC032",
+    "0xC035",
+    "0xC036",
+    "0xC037",
+    "0xC038"
+  ]
 
   @alarm_reasons [
     :low_voltage,
