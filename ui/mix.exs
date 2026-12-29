@@ -78,7 +78,7 @@ defmodule ExNVR.MixProject do
       {:corsica, "~> 2.1"},
       {:logger_json, "~> 7.0"},
       {:flop_phoenix, "~> 0.24"},
-      {:prom_ex, "~> 1.11.0"},
+      {:prom_ex, "~> 1.12.0"},
       {:circuits_uart, "~> 1.5"},
       {:ex_onvif, "~> 0.10.0"},
       {:slipstream, "~> 1.3.0"},
