@@ -55,12 +55,17 @@ defmodule ExNVR.Elements.CVSBufferer do
 
   @impl true
   def handle_parent_notification(:snapshot, _ctx, state) do
-    snapshot =
-      state.cvs
-      |> Enum.reduce([], &[%{&1 | payload: to_annexb(&1.payload)} | &2])
-      |> ExNVR.MediaUtils.decode_last(state.decoder)
-      |> VideoProcessor.encode_to_jpeg()
-
-    {[notify_parent: {:snapshot, snapshot}], state}
+    {[notify_parent: {:snapshot, snapshot(List.last(state.cvs), state)}], state}
   end
+
+  # Nothing can be decoded until the first keyframe is received
+  defp snapshot(first_buffer, state) when Utils.keyframe(first_buffer) do
+    state.cvs
+    |> Enum.reduce([], &[%{&1 | payload: to_annexb(&1.payload)} | &2])
+    |> ExNVR.MediaUtils.decode_last(state.decoder)
+    |> VideoProcessor.encode_to_jpeg()
+    |> then(&{:ok, &1})
+  end
+
+  defp snapshot(_first_buffer, _state), do: {:error, :no_keyframe}
 end

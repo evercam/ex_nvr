@@ -50,6 +50,10 @@ defmodule ExNVR.Pipelines.MainPipelineTest do
     assert {:ok, snapshot} = MainPipeline.live_snapshot(device, :jpeg)
     assert is_binary(snapshot)
 
+    # The snapshooter can serve more than one request
+    assert {:ok, snapshot} = MainPipeline.live_snapshot(device, :jpeg)
+    assert is_binary(snapshot)
+
     # Unix Socket
 
     if elem(:os.type(), 0) == :unix do

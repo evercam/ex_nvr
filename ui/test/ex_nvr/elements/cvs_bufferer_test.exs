@@ -29,6 +29,18 @@ defmodule ExNVR.Elements.CVSBuffererTest do
     end)
   end
 
+  test "Return an error if no keyframe is received yet" do
+    assert {[], state} = CVSBufferer.handle_init(@ctx, nil)
+
+    assert {[notify_parent: {:snapshot, {:error, :no_keyframe}}], ^state} =
+             CVSBufferer.handle_parent_notification(:snapshot, @ctx, state)
+
+    assert {[], state} = CVSBufferer.handle_buffer(:input, generate_buffer(false), @ctx, state)
+
+    assert {[notify_parent: {:snapshot, {:error, :no_keyframe}}], ^state} =
+             CVSBufferer.handle_parent_notification(:snapshot, @ctx, state)
+  end
+
   defp generate_buffer(key_frame?) do
     %Membrane.Buffer{
       payload: UUID.uuid4(),
