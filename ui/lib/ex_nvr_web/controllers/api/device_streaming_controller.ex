@@ -76,8 +76,8 @@ defmodule ExNVRWeb.API.DeviceStreamingController do
     timestamp = DateTime.utc_now()
 
     with {:error, _details} <- Devices.fetch_snapshot(device),
-         :recording <- device.state do
-      {:ok, snapshot} = Main.live_snapshot(device, params.format)
+         true <- Device.streaming?(device),
+         {:ok, snapshot} <- Main.live_snapshot(device, params.format) do
       do_serve_snapshot(conn, snapshot, timestamp, params.format)
     else
       {:ok, snapshot} ->

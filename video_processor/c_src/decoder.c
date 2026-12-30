@@ -64,7 +64,12 @@ int decoder_flush(struct Decoder *decoder) {
     return ret;
   }
 
-  return receive_frames(decoder, AVERROR_EOF);
+  ret = receive_frames(decoder, AVERROR_EOF);
+
+  // Leave the draining mode, otherwise the decoder rejects any new packet
+  avcodec_flush_buffers(decoder->c);
+
+  return ret;
 }
 
 void decoder_free(Decoder **decoder) {

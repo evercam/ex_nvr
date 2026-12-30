@@ -40,6 +40,15 @@ defmodule ExNVR.AV.DecoderTest do
                decode_and_flush(decoder, @h265_frame)
     end
 
+    test "decoder can be used again after a flush" do
+      for {codec, sample} <- [h264: @h264_frame, hevc: @h265_frame] do
+        decoder = Decoder.new(codec)
+
+        assert [%Frame{} = frame] = decode_and_flush(decoder, sample)
+        assert [^frame] = decode_and_flush(decoder, sample)
+      end
+    end
+
     test "convert video frame" do
       decoder = Decoder.new(:h264, out_format: :rgb24)
 

@@ -70,7 +70,7 @@ defmodule ExNVR.Pipelines.Main do
   @doc """
   Get a live snapshot
   """
-  @spec live_snapshot(Device.t(), :jpeg | :png) :: term()
+  @spec live_snapshot(Device.t(), :jpeg | :png) :: {:ok, binary()} | {:error, atom()}
   def live_snapshot(device, image_format) do
     Pipeline.call(pipeline_pid(device), {:live_snapshot, image_format})
   end
@@ -205,7 +205,7 @@ defmodule ExNVR.Pipelines.Main do
   @impl true
   def handle_child_notification({:snapshot, snapshot}, _element, _ctx, state) do
     state.live_snapshot_waiting_pids
-    |> Enum.map(&{:reply_to, {&1, {:ok, snapshot}}})
+    |> Enum.map(&{:reply_to, {&1, snapshot}})
     |> then(&{&1, %{state | live_snapshot_waiting_pids: []}})
   end
 
@@ -349,6 +349,12 @@ defmodule ExNVR.Pipelines.Main do
   @impl true
   def handle_call(:pipeline_supervisor, _ctx, state) do
     {[reply: state.supervisor_pid], state}
+  end
+
+  @impl true
+  def handle_call({:live_snapshot, _image_format}, ctx, state)
+      when not is_map_key(ctx.children, {:snapshooter, :main_stream}) do
+    {[reply: {:error, :stream_unavailable}], state}
   end
 
   @impl true

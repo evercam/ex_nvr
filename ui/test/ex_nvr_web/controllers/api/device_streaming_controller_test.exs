@@ -4,8 +4,11 @@ defmodule ExNVRWeb.API.DeviceStreamingControllerTest do
   use ExNVRWeb.ConnCase
 
   import ExNVR.{AccountsFixtures, DevicesFixtures, RecordingsFixtures}
+  import Membrane.Testing.Assertions
 
   alias ExNVR.Model.Device
+  alias ExNVR.Pipelines.Main
+  alias Membrane.Testing
   alias Plug.Conn
 
   @moduletag :tmp_dir
@@ -155,6 +158,30 @@ defmodule ExNVRWeb.API.DeviceStreamingControllerTest do
       conn
       |> get("/api/devices/#{device.id}/snapshot")
       |> response(404)
+    end
+
+    test "Get live snapshot from a device that's streaming but not recording", %{conn: conn} do
+      device = file_device_fixture(%{state: :streaming})
+
+      pid =
+        Testing.Pipeline.start_link_supervised!(
+          module: Main,
+          custom_args: [device: device],
+          name: ExNVR.Utils.pipeline_name(device)
+        )
+
+      assert_pipeline_notified(pid, :file_source, {:main_stream, _tracks})
+      # allow some time for the first keyframe to reach the snapshooter
+      Process.sleep(1_000)
+
+      for _ <- 1..2 do
+        conn = get(conn, "/api/devices/#{device.id}/snapshot")
+
+        assert <<0xFF, 0xD8, _rest::binary>> = response(conn, 200)
+        assert get_resp_header(conn, "content-type") == ["image/jpeg; charset=utf-8"]
+      end
+
+      assert :ok = Testing.Pipeline.terminate(pid)
     end
 
     test "Get live snapshot from camera using snapshot uri", %{
